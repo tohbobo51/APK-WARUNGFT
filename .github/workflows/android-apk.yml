@@ -37,6 +37,21 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import re
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          if not manifest.exists():
+              raise SystemExit('Android main manifest not found')
+          xml = manifest.read_text()
+          if 'android.permission.INTERNET' not in xml:
+              xml, n = re.subn(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    <uses-permission android:name="android.permission.INTERNET" />',
+                  xml,
+                  count=1,
+                  flags=re.DOTALL,
+              )
+              if n != 1:
+                  raise SystemExit('Could not add INTERNET permission to Android main manifest')
+              manifest.write_text(xml)
           p = Path('android/app/build.gradle.kts')
           if p.exists():
               s = p.read_text()

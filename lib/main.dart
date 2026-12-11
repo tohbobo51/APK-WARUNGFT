@@ -114,7 +114,13 @@ class _OtpLoginState extends State<OtpLogin> {
     try {
       await supabase.auth.signInWithOtp(email: email.text.trim(), shouldCreateUser: true);
       setState(() => sent = true);
-    } catch (e) { setState(() => error = 'Kode tidak dapat dikirim. Periksa email dan pengaturan OTP.'); }
+    } on AuthException catch (e) {
+      if (mounted) setState(() => error = 'Supabase menolak permintaan: ${e.message}');
+    } on SocketException {
+      if (mounted) setState(() => error = 'Tidak dapat terhubung ke internet. Periksa koneksi lalu coba lagi.');
+    } catch (e) {
+      if (mounted) setState(() => error = 'Permintaan OTP gagal: $e');
+    }
     finally { if (mounted) setState(() => busy = false); }
   }
   Future<void> verify() async {
