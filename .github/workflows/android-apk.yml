@@ -61,6 +61,9 @@ jobs:
               s, n = re.subn(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 26', s)
               if n == 0 and 'minSdk = 26' not in s:
                   raise SystemExit('Could not set Android minSdk to 26')
+              s, n = re.subn(r'compileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)', 'compileSdk = 36', s)
+              if n == 0 and 'compileSdk = 36' not in s:
+                  raise SystemExit('Could not set Android compileSdk to 36')
               p.write_text(s)
           else:
               p = Path('android/app/build.gradle')
@@ -70,6 +73,9 @@ jobs:
               s, n = re.subn(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 26', s)
               if n == 0 and 'minSdkVersion 26' not in s:
                   raise SystemExit('Could not set Android minSdk to 26')
+              s, n = re.subn(r'compileSdk(?:Version)?\s+(?:flutter\.compileSdkVersion|\d+)', 'compileSdkVersion 36', s)
+              if n == 0 and not re.search(r'compileSdk(?:Version)?\s+36\b', s):
+                  raise SystemExit('Could not set Android compileSdk to 36')
               p.write_text(s)
           PY
 
