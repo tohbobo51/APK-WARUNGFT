@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as img;
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'features/chat/chat_page.dart';
 import 'features/profile/profile_settings_page.dart';
@@ -184,14 +186,15 @@ class _ProfileSetupState extends State<ProfileSetup> {
       final old = await supabase.from('profiles').select('id').eq('id', id).maybeSingle();
       String? avatarPath;
       if (photo != null) {
-        final bytes = await photo!.readAsBytes();
-        if (bytes.length > 2 * 1024 * 1024) {
-          throw const FormatException('Foto melebihi batas 2 MB.');
-        }
+        final source = await photo!.readAsBytes();
+        final decoded = img.decodeImage(source);
+        if (decoded == null) throw const FormatException('Format foto tidak didukung. Pilih JPG atau PNG.');
+        final square = img.copyResizeCropSquare(decoded, size: 256);
+        final bytes = img.encodeJpg(square, quality: 70);
         avatarPath = '$id/avatar.jpg';
         await supabase.storage.from('avatars').uploadBinary(avatarPath, bytes, fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'));
       }
-      final values = {'username': u, 'display_name': displayName.text.trim(), 'bio': bio.text.trim(), 'free_fire_id': freeFireId.text.trim(), 'in_game_name': inGameName.text.trim(), if (avatarPath != null) 'avatar_path': avatarPath};
+      final values = {'username': u, 'display_name': displayName.text.trim(), 'bio': bio.text.trim(), 'free_fire_id': freeFireId.text.trim(), 'in_game_name': inGameName.text.trim(), if (avatarPath != null) 'avatar_path': avatarPath, if (avatarPath != null) 'avatar_updated_at': DateTime.now().toUtc().toIso8601String()};
       if (old == null) { await supabase.from('profiles').insert({'id': id, ...values, 'role': 'user'}); }
       else { await supabase.from('profiles').update(values).eq('id', id); }
       await supabase.auth.refreshSession();
@@ -273,7 +276,7 @@ class ProfilePage extends StatelessWidget {
     final role=(profile['role']??'user').toString();
     final badge=role=='owner'?'OWNER':role=='admin'?'ADMIN':'';
     return Scaffold(appBar:AppBar(title:const Text('Profil')),body:ListView(padding:const EdgeInsets.all(20),children:[
-      Center(child:InkWell(onTap:()=>_editProfile(context,openAvatarOptions:true),borderRadius:BorderRadius.circular(50),child:CircleAvatar(radius:42,backgroundColor:gold.withValues(alpha:.2),backgroundImage:profile['avatar_path']==null?null:NetworkImage(supabase.storage.from('avatars').getPublicUrl(profile['avatar_path'])),child:profile['avatar_path']==null?const Icon(Icons.person,color:gold,size:38):null))),
+      Center(child:InkWell(onTap:()=>_editProfile(context,openAvatarOptions:true),borderRadius:BorderRadius.circular(50),child:CircleAvatar(radius:42,backgroundColor:gold.withValues(alpha:.2),backgroundImage:profile['avatar_path']==null?null:CachedNetworkImageProvider(Uri.parse(supabase.storage.from('avatars').getPublicUrl(profile['avatar_path'])).replace(queryParameters:{'v':(profile['avatar_updated_at']??'').toString()}).toString()),child:profile['avatar_path']==null?const Icon(Icons.person,color:gold,size:38):null))),
       const SizedBox(height:14),Center(child:Text(profile['display_name']??'',style:Theme.of(context).textTheme.titleLarge)),
       Center(child:Text('@${profile['username']??''}',style:Theme.of(context).textTheme.bodyMedium)),
       if ((profile['bio']??'').toString().isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Text(profile['bio'],textAlign:TextAlign.center))),

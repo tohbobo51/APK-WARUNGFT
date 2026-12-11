@@ -1,11 +1,17 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:file_saver/file_saver.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'chat_store.dart';
 
 const _chatGold = Color(0xFFD9A441);
 
@@ -39,17 +45,21 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _refresh({bool silent = false}) async {
     try {
       final rows = await widget.client.rpc('list_direct_conversations');
+      final parsed = List<Map<String, dynamic>>.from(rows as List);
+      await ChatStore.forUser(widget.client.auth.currentUser!.id).cacheConversations(parsed);
       if (!mounted) return;
       setState(() {
-        _conversations = List<Map<String, dynamic>>.from(rows as List);
+        _conversations = parsed;
         _loading = false;
         _error = null;
       });
     } catch (_) {
+      final cached = await ChatStore.forUser(widget.client.auth.currentUser!.id).conversations();
       if (!mounted) return;
       setState(() {
+        _conversations = cached;
         _loading = false;
-        if (!silent) _error = 'Daftar chat tidak dapat dimuat. Periksa koneksi lalu tarik untuk mencoba lagi.';
+        if (!silent && cached.isEmpty) _error = 'Daftar chat tidak dapat dimuat. Periksa koneksi lalu tarik untuk mencoba lagi.';
       });
     }
   }
@@ -69,6 +79,13 @@ class _ChatPageState extends State<ChatPage> {
       ));
       await _refresh();
     } catch (_) {
+      final cachedId = partner['_conversation_id']?.toString();
+      if (cachedId != null && mounted) {
+        await Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => DirectChatPage(client: widget.client, conversationId: cachedId, partner: partner),
+        ));
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Percakapan belum dapat dibuka. Coba lagi.')),
@@ -92,7 +109,11 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  String _avatarUrl(String? path) => widget.client.storage.from('avatars').getPublicUrl(path!);
+  String _avatarUrl(String? path, [dynamic version]) {
+    final url = widget.client.storage.from('avatars').getPublicUrl(path!);
+    if (version == null) return url;
+    return Uri.parse(url).replace(queryParameters: {'v': version.toString()}).toString();
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -122,7 +143,7 @@ class _ChatPageState extends State<ChatPage> {
                               return ListTile(
                                 leading: CircleAvatar(
                                   backgroundColor: _chatGold.withValues(alpha: .2),
-                                  backgroundImage: path == null ? null : NetworkImage(_avatarUrl(path)),
+                                  backgroundImage: path == null ? null : CachedNetworkImageProvider(_avatarUrl(path, row['partner_avatar_updated_at'])),
                                   child: path == null ? const Icon(Icons.person, color: _chatGold) : null,
                                 ),
                                 title: Text((row['partner_display_name'] ?? row['partner_username'] ?? 'Pengguna').toString()),
@@ -132,6 +153,8 @@ class _ChatPageState extends State<ChatPage> {
                                   'username': row['partner_username'],
                                   'display_name': row['partner_display_name'],
                                   'avatar_path': row['partner_avatar_path'],
+                                  'avatar_updated_at': row['partner_avatar_updated_at'],
+                                  '_conversation_id': row['conversation_id'] ?? row['id'],
                                 }),
                               );
                             },
@@ -227,7 +250,7 @@ class _UserSearchSheetState extends State<_UserSearchSheet> {
                                       final path = row['avatar_path'] as String?;
                                       return ListTile(
                                         leading: CircleAvatar(
-                                          backgroundImage: path == null ? null : NetworkImage(widget.client.storage.from('avatars').getPublicUrl(path)),
+                                          backgroundImage: path == null ? null : CachedNetworkImageProvider(Uri.parse(widget.client.storage.from('avatars').getPublicUrl(path)).replace(queryParameters: {'v': (row['avatar_updated_at'] ?? '').toString()}).toString()),
                                           child: path == null ? const Icon(Icons.person) : null,
                                         ),
                                         title: Text((row['display_name'] ?? row['username'] ?? 'Pengguna').toString()),
@@ -261,6 +284,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
   int? _attachmentSize;
   bool _loading = true;
   bool _sending = false;
+  bool _syncing = false;
   Timer? _poll;
   RealtimeChannel? _channel;
 
@@ -294,16 +318,51 @@ class _DirectChatPageState extends State<DirectChatPage> {
   }
 
   Future<void> _loadMessages() async {
+    if (_syncing) return;
+    _syncing = true;
     try {
       final rows = await widget.client.from('direct_messages')
           .select('id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at')
           .eq('conversation_id', widget.conversationId)
           .order('created_at', ascending: false)
           .limit(100);
+      final incoming = List<Map<String, dynamic>>.from(rows);
+      await ChatStore.forUser(widget.client.auth.currentUser!.id).cacheMessages(widget.conversationId, incoming);
+      for (final message in incoming) {
+        if (message['sender_id'] == widget.client.auth.currentUser?.id) continue;
+        final id = message['id'].toString();
+        final remotePath = message['attachment_path']?.toString();
+        if (remotePath != null) {
+          final dir = await getApplicationSupportDirectory();
+          final mediaDir = Directory(p.join(dir.path, 'chat_media'));
+          await mediaDir.create(recursive: true);
+          final ext = p.extension((message['attachment_name'] ?? '').toString());
+          final localPath = p.join(mediaDir.path, '$id$ext');
+          if (!await File(localPath).exists()) {
+            final signedUrl = await widget.client.storage.from('chat-attachments').createSignedUrl(remotePath, 90);
+            final response = await http.get(Uri.parse(signedUrl));
+            if (response.statusCode < 200 || response.statusCode >= 300) continue;
+            await File(localPath).writeAsBytes(response.bodyBytes, flush: true);
+          }
+          await ChatStore.forUser(widget.client.auth.currentUser!.id).setLocalAttachment(id, localPath);
+        }
+        try {
+          // Message and, when present, its complete file have been committed locally.
+          if (remotePath != null) await widget.client.storage.from('chat-attachments').remove([remotePath]);
+          await widget.client.rpc('ack_direct_message', params: {'message_id': id});
+          await ChatStore.forUser(widget.client.auth.currentUser!.id).markDelivered(id);
+        } catch (_) {
+          // Keep retrying on the next sync; never discard the local copy.
+        }
+      }
+      final localRows = await ChatStore.forUser(widget.client.auth.currentUser!.id).messages(widget.conversationId);
       if (!mounted) return;
-      setState(() { _messages = List<Map<String, dynamic>>.from(rows); _loading = false; });
+      setState(() { _messages = localRows; _loading = false; });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      final cached = await ChatStore.forUser(widget.client.auth.currentUser!.id).messages(widget.conversationId);
+      if (mounted) setState(() { _messages = cached; _loading = false; });
+    } finally {
+      _syncing = false;
     }
   }
 
@@ -318,8 +377,8 @@ class _DirectChatPageState extends State<DirectChatPage> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran file tidak dapat dibaca.')));
         return;
       }
-      if (size > 20 * 1024 * 1024) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran lampiran maksimal 20 MB.')));
+      if (size > 10 * 1024 * 1024) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran lampiran maksimal 10 MB.')));
         return;
       }
       setState(() { _attachment = file; _attachmentSize = size; });
@@ -351,15 +410,38 @@ class _DirectChatPageState extends State<DirectChatPage> {
     if (_sending || (body.isEmpty && file == null)) return;
     setState(() => _sending = true);
     String? uploadedPath;
+    String? localAttachmentPath;
+    String? attachmentName;
     int? uploadedSize;
     try {
       String? mime;
       if (file != null) {
-        final bytes = await file.readAsBytes();
-        if (bytes.length > 20 * 1024 * 1024) throw const FormatException('Ukuran lampiran maksimal 20 MB.');
-        uploadedSize = bytes.length;
-        final safeName = file.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+        var bytes = await file.readAsBytes();
+        if (bytes.length > 10 * 1024 * 1024) throw const FormatException('Ukuran lampiran maksimal 10 MB.');
+        var safeName = file.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+        attachmentName = safeName;
         mime = _mimeFor(safeName);
+        if (mime.startsWith('image/') && !['.gif', '.heic'].contains(p.extension(safeName).toLowerCase())) {
+          final decoded = img.decodeImage(bytes);
+          if (decoded != null) {
+            final resized = img.copyResize(decoded,
+              width: decoded.width > 1080 ? 1080 : null,
+              height: decoded.height > 1080 ? 1080 : null,
+            );
+            bytes = Uint8List.fromList(img.encodeJpg(resized, quality: 78));
+            mime = 'image/jpeg';
+            final dot = safeName.lastIndexOf('.');
+            safeName = '${dot > 0 ? safeName.substring(0, dot) : safeName}.jpg';
+            attachmentName = safeName;
+          }
+        }
+        if (bytes.length > 10 * 1024 * 1024) throw const FormatException('Lampiran setelah diproses melebihi 10 MB.');
+        uploadedSize = bytes.length;
+        final appDir = await getApplicationSupportDirectory();
+        final mediaDir = Directory(p.join(appDir.path, 'chat_media'));
+        await mediaDir.create(recursive: true);
+        localAttachmentPath = p.join(mediaDir.path, 'sent_${DateTime.now().microsecondsSinceEpoch}_$safeName');
+        await File(localAttachmentPath).writeAsBytes(bytes, flush: true);
         uploadedPath = '${widget.conversationId}/${DateTime.now().microsecondsSinceEpoch}_$safeName';
         await widget.client.storage.from('chat-attachments').uploadBinary(
           uploadedPath,
@@ -367,17 +449,18 @@ class _DirectChatPageState extends State<DirectChatPage> {
           fileOptions: FileOptions(contentType: mime, upsert: false),
         );
       }
-      await widget.client.from('direct_messages').insert({
+      final inserted = await widget.client.from('direct_messages').insert({
         'conversation_id': widget.conversationId,
         'sender_id': widget.client.auth.currentUser!.id,
         'body': body.isEmpty ? null : body,
         if (file != null) ...{
           'attachment_path': uploadedPath,
-          'attachment_name': file.name,
+          'attachment_name': attachmentName,
           'attachment_mime': mime,
           'attachment_size': uploadedSize,
         },
-      });
+      }).select('id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at').single();
+      await ChatStore.forUser(widget.client.auth.currentUser!.id).saveOwnMessage({...Map<String, dynamic>.from(inserted), 'conversation_id': widget.conversationId, 'attachment_local_path': localAttachmentPath});
       if (!mounted) return;
       _text.clear();
       setState(() { _attachment = null; _attachmentSize = null; });
@@ -398,17 +481,24 @@ class _DirectChatPageState extends State<DirectChatPage> {
 
   Future<void> _saveAttachment(Map<String, dynamic> message) async {
     try {
-      final path = message['attachment_path'] as String;
-      final signedUrl = await widget.client.storage.from('chat-attachments').createSignedUrl(path, 90);
-      final response = await http.get(Uri.parse(signedUrl));
-      if (response.statusCode < 200 || response.statusCode >= 300) throw Exception('Download gagal');
+      Uint8List bytes;
+      final localPath = message['attachment_local_path'] as String?;
+      if (localPath != null && await File(localPath).exists()) {
+        bytes = await File(localPath).readAsBytes();
+      } else {
+        final path = message['attachment_path'] as String;
+        final signedUrl = await widget.client.storage.from('chat-attachments').createSignedUrl(path, 90);
+        final response = await http.get(Uri.parse(signedUrl));
+        if (response.statusCode < 200 || response.statusCode >= 300) throw Exception('Download gagal');
+        bytes = response.bodyBytes;
+      }
       final filename = (message['attachment_name'] ?? 'lampiran').toString();
       final dot = filename.lastIndexOf('.');
       final baseName = dot > 0 ? filename.substring(0, dot) : filename;
       final extension = dot > 0 ? filename.substring(dot + 1) : '';
       await FileSaver.instance.saveFile(
         name: baseName,
-        bytes: Uint8List.fromList(response.bodyBytes),
+        bytes: bytes,
         fileExtension: extension,
         mimeType: MimeType.other,
         customMimeType: (message['attachment_mime'] ?? 'application/octet-stream').toString(),
@@ -443,7 +533,9 @@ class _DirectChatPageState extends State<DirectChatPage> {
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (path != null) ...[
-            if (mime.startsWith('image/'))
+            if (mime.startsWith('image/') && message['attachment_local_path'] != null)
+              ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.file(File(message['attachment_local_path']), width: 220, height: 180, fit: BoxFit.cover))
+            else if (mime.startsWith('image/'))
               FutureBuilder<String>(
                 future: widget.client.storage.from('chat-attachments').createSignedUrl(path, 90),
                 builder: (context, snapshot) => snapshot.hasData
@@ -477,7 +569,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
         title: Row(children: [
           CircleAvatar(
             radius: 18,
-            backgroundImage: avatarPath == null ? null : NetworkImage(widget.client.storage.from('avatars').getPublicUrl(avatarPath)),
+            backgroundImage: avatarPath == null ? null : CachedNetworkImageProvider(Uri.parse(widget.client.storage.from('avatars').getPublicUrl(avatarPath)).replace(queryParameters: {'v': (widget.partner['avatar_updated_at'] ?? '').toString()}).toString()),
             child: avatarPath == null ? const Icon(Icons.person, size: 20) : null,
           ),
           const SizedBox(width: 10),

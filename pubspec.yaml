@@ -1,7 +1,7 @@
 name: arena_chat
 description: Aplikasi komunitas turnamen Chat WarungFT - Tahap 1
 publish_to: none
-version: 0.1.0+1
+version: 0.1.0+2
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -19,6 +19,11 @@ dependencies:
   http: ^1.3.0
   shared_preferences: ^2.5.3
   webview_flutter: ^4.10.0
+  sqflite: ^2.4.2
+  path_provider: ^2.1.5
+  path: ^1.9.1
+  cached_network_image: ^3.4.1
+  image: ^4.5.4
 
 dev_dependencies:
   flutter_test:

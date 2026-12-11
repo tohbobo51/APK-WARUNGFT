@@ -1,7 +1,10 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as img;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 const _profileGold = Color(0xFFD9A441);
@@ -73,7 +76,7 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
     }
     if (action == 'pick') {
       try {
-        final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1280);
+        final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 95, maxWidth: 1600);
         if (picked != null && mounted) {
           setState(() { _photo = picked; _removePhoto = false; _error = null; });
         }
@@ -117,17 +120,20 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
     try {
       final userId = widget.client.auth.currentUser!.id;
       String? newAvatarPath = oldAvatarPath;
+      final avatarUpdatedAt = _photo != null || _removePhoto ? DateTime.now().toUtc().toIso8601String() : widget.profile['avatar_updated_at'];
       if (_removePhoto) {
         newAvatarPath = null;
       } else if (_photo != null) {
-        final bytes = await _photo!.readAsBytes();
-        if (bytes.length > 2 * 1024 * 1024) throw const FormatException('Foto maksimal 2 MB.');
-        final extension = _photo!.name.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
-        uploadedPath = '$userId/${DateTime.now().microsecondsSinceEpoch}.$extension';
+        final sourceBytes = await _photo!.readAsBytes();
+        final decoded = img.decodeImage(sourceBytes);
+        if (decoded == null) throw const FormatException('Format foto tidak didukung. Pilih JPG atau PNG.');
+        final square = img.copyResizeCropSquare(decoded, size: 256);
+        final bytes = Uint8List.fromList(img.encodeJpg(square, quality: 70));
+        uploadedPath = '$userId/avatar.jpg';
         await widget.client.storage.from('avatars').uploadBinary(
           uploadedPath,
           bytes,
-          fileOptions: FileOptions(upsert: false, contentType: extension == 'png' ? 'image/png' : 'image/jpeg'),
+          fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'),
         );
         newAvatarPath = uploadedPath;
       }
@@ -138,6 +144,7 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
         'free_fire_id': ffid,
         'in_game_name': _inGameName.text.trim(),
         'avatar_path': newAvatarPath,
+        'avatar_updated_at': avatarUpdatedAt,
       }).eq('id', userId);
 
       if (oldAvatarPath != null && oldAvatarPath != newAvatarPath) {
@@ -146,12 +153,12 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
       final refreshed = await widget.client.from('profiles').select().eq('id', userId).single();
       if (mounted) Navigator.of(context).pop(Map<String, dynamic>.from(refreshed));
     } on FormatException catch (e) {
-      if (uploadedPath != null) {
+      if (uploadedPath != null && uploadedPath != oldAvatarPath) {
         try { await widget.client.storage.from('avatars').remove([uploadedPath]); } catch (_) {}
       }
       if (mounted) setState(() => _error = e.message);
     } on PostgrestException catch (e) {
-      if (uploadedPath != null) {
+      if (uploadedPath != null && uploadedPath != oldAvatarPath) {
         try { await widget.client.storage.from('avatars').remove([uploadedPath]); } catch (_) {}
       }
       if (!mounted) return;
@@ -162,7 +169,7 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
               : 'Profil gagal disimpan. Periksa koneksi lalu coba kembali.';
       setState(() => _error = message);
     } catch (_) {
-      if (uploadedPath != null) {
+      if (uploadedPath != null && uploadedPath != oldAvatarPath) {
         try { await widget.client.storage.from('avatars').remove([uploadedPath]); } catch (_) {}
       }
       if (mounted) setState(() => _error = 'Profil gagal disimpan. Periksa koneksi dan kebijakan server.');
@@ -176,7 +183,10 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
     final avatarPath = _removePhoto ? null : widget.profile['avatar_path'] as String?;
     ImageProvider? image;
     if (_photo != null) image = FileImage(File(_photo!.path));
-    else if (avatarPath != null) image = NetworkImage(widget.client.storage.from('avatars').getPublicUrl(avatarPath));
+    else if (avatarPath != null) {
+      final url = widget.client.storage.from('avatars').getPublicUrl(avatarPath);
+      image = CachedNetworkImageProvider(Uri.parse(url).replace(queryParameters: {'v': (widget.profile['avatar_updated_at'] ?? '').toString()}).toString());
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Pengaturan profil')),
