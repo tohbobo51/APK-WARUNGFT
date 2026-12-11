@@ -4,6 +4,8 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'features/score/score_page.dart';
+import 'features/slots/slots_page.dart';
 
 final supabase = Supabase.instance.client;
 const gold = Color(0xFFD9A441);
@@ -210,8 +212,8 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int selected=0;
   @override Widget build(BuildContext context) {
-    final pages = [const PlaceholderPage(title:'Chat', icon:Icons.chat_bubble_outline, message:'Percakapan akan tersedia pada Tahap 3.'), const PlaceholderPage(title:'Grup', icon:Icons.groups_outlined, message:'Grup turnamen akan tersedia pada Tahap 2.'), const PlaceholderPage(title:'Skor', icon:Icons.emoji_events_outlined, message:'Klasemen tersedia pada Tahap 5.'), ProfilePage(profile:widget.profile, toggleTheme:widget.toggleTheme, isDark:widget.isDark)];
-    return Scaffold(body: pages[selected], bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
+    final pages = [const PlaceholderPage(title:'Chat', icon:Icons.chat_bubble_outline, message:'Chat komunitas sedang disiapkan.'), const PlaceholderPage(title:'Grup', icon:Icons.groups_outlined, message:'Grup turnamen sedang disiapkan.'), const SlotsPage(), const ScorePage(), ProfilePage(profile:widget.profile, toggleTheme:widget.toggleTheme, isDark:widget.isDark)];
+    return Scaffold(body: pages[selected], bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.confirmation_number_outlined),label:'Slot'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
   }
 }
 

@@ -1,42 +1,31 @@
-# Arena Chat — Tahap 1
+# Arena Chat — Android
 
-Aplikasi Flutter/Dart Android untuk fondasi Arena Chat: OTP email Supabase, profil/username/avatar, bio dan ID Free Fire, lencana role, keluar sesi, hapus akun lewat server, tema terang/gelap, dan navigasi bawah. Tab Chat/Grup/Skor saat ini berupa placeholder sesuai instruksi untuk berhenti setelah Tahap 1.
+Aplikasi Flutter/Dart untuk Arena Chat: OTP email Supabase, profil/username/avatar, bio dan ID Free Fire, lencana role, logout, hapus akun melalui server, tema, serta navigasi bawah. Tab **Skor** mengambil klasemen dan hasil pertandingan WARUNG FT; tab **Slot** membuka portal pendaftaran WARUNG FT di dalam aplikasi.
 
-## Yang sudah dikonfigurasi
+## Konfigurasi backend
 
-- URL proyek dan publishable key Supabase diletakkan di `.env`. Publishable key memang ditujukan untuk aplikasi klien; **jangan pernah memasukkan `service_role` key ke APK**.
-- Tabel `public.profiles` telah ada di proyek Supabase yang tersambung. Migrasi `stage1_profile_rls_hardening` sudah diterapkan: pengguna terautentikasi boleh membuat profilnya sendiri dengan role `user`; trigger menolak perubahan role oleh klien.
-- Bucket `avatars` disiapkan dengan batas 2 MB; unggah/ubah/hapus objek dibatasi ke folder UUID pengguna.
-- Edge Function `delete-account` telah dideploy dengan JWT wajib. Fungsi memverifikasi sesi, menghapus avatar pengguna, lalu menghapus akun melalui admin API yang hanya digunakan server.
-- Kode memakai Supabase Auth OTP, query profil ber-RLS, dan validasi format username.
+- URL proyek dan publishable key Supabase berada di `.env`. Publishable key memang untuk klien; jangan pernah memasukkan `service_role` key ke APK.
+- Tabel `public.profiles` memakai RLS. Pengguna terautentikasi hanya dapat membuat/mengubah profilnya sendiri dan trigger melindungi kolom role.
+- Bucket `avatars` membatasi upload ke folder UUID pemilik dengan batas ukuran 2 MB.
+- Edge Function `delete-account` memverifikasi sesi, menghapus avatar, lalu menghapus akun memakai kredensial server.
+- Pastikan provider Email Supabase aktif dan email template mengirim kode OTP 6 digit.
 
-## Penting sebelum pemakaian
+## WARUNG FT
 
-1. Pada Supabase Dashboard → Authentication → Sign In / Providers, pastikan provider Email aktif. Email template harus mengirim **kode OTP 6 digit**, bukan hanya tautan login. Atur expiry dan rate limit sesuai kebijakan aplikasi.
-2. Kredensial service-role tidak dimasukkan ke APK; Edge Function memakai secret server Supabase.
+- **Skor:** memilih turnamen, menampilkan klasemen/podium, tren dan riwayat match dari API publik website. Refresh berkala dan cache untuk tampilan offline.
+- **Slot:** membuka `https://hitungpointv2.vercel.app/daftar` melalui WebView.
+- Portal Slot saat ini masih portal website, bukan pendaftaran native. Repo web yang terhubung belum memiliki model/API slot, registrasi, anggota, atau payment gateway yang terverifikasi. Situs menyebut hold 10 menit dan QRIS/verifikasi manual; jangan menganggap pembayaran berhasil dari aplikasi. Detail audit: [docs/score-site-integration.md](docs/score-site-integration.md).
+- Chat/Grup dan bot admin belum terselesaikan. Role dan otorisasi harus diperiksa di server, bukan hanya menyembunyikan kontrol UI.
 
-## Menjalankan / membuat APK (di komputer dengan Flutter dan Android SDK)
+## Build APK
 
-Paket sumber ini tidak memuat folder platform Android yang dihasilkan Flutter. Di komputer dengan Flutter SDK dan Android SDK:
+Workflow GitHub Actions di `.github/workflows/android-apk.yml` berjalan pada `ubuntu-latest` saat perubahan didorong ke `main` dan menyediakan APK release sebagai artifact. Unduh artifact dari halaman Actions pada workflow yang sukses. APK bukan otomatis dirilis ke Google Play.
+
+Untuk build lokal diperlukan Flutter SDK dan Android SDK:
 
 ```bash
-unzip arena_chat_stage1_source.zip -d arena_chat
-cd arena_chat
-flutter create --project-name arena_chat --org id.arenachat --platforms=android ../arena_chat_android
-cp pubspec.yaml ../arena_chat_android/pubspec.yaml
-cp .env ../arena_chat_android/.env
-cp -r lib ../arena_chat_android/
-cd ../arena_chat_android
 flutter pub get
-flutter run
 flutter build apk --release
 ```
 
-Pastikan `minSdk` di `android/app/build.gradle(.kts)` sekurang-kurangnya 26 (Android 8). APK ada di `build/app/outputs/flutter-apk/app-release.apk`. Untuk Google Play siapkan signing key, gunakan `flutter build appbundle --release`, dan lengkapi kebijakan privasi/syarat penggunaan serta deklarasi konten buatan pengguna.
-
-## Rincian teknis
-
-- Target tahap mengikuti PDF: Tahap 1 saja. Tahap 2–6 belum dibuat.
-- Tema saat ini kembali ke default ketika aplikasi diluncurkan ulang.
-- Status/role badge membaca kolom role dari Supabase; role tidak bisa diubah oleh klien.
-- Username unik dijamin constraint unik PostgreSQL, bukan sekadar pengecekan UI.
+APK lokal berada di `build/app/outputs/flutter-apk/app-release.apk`. Untuk distribusi Play Store diperlukan signing key, kebijakan privasi/syarat penggunaan, dan deklarasi konten buatan pengguna.
