@@ -1,0 +1,223 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+const _profileGold = Color(0xFFD9A441);
+
+class ProfileSettingsPage extends StatefulWidget {
+  const ProfileSettingsPage({required this.client, required this.profile, this.openAvatarOptions = false, super.key});
+  final SupabaseClient client;
+  final Map<String, dynamic> profile;
+  final bool openAvatarOptions;
+
+  @override
+  State<ProfileSettingsPage> createState() => _ProfileSettingsPageState();
+}
+
+class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
+  late final TextEditingController _username;
+  late final TextEditingController _displayName;
+  late final TextEditingController _bio;
+  late final TextEditingController _freeFireId;
+  late final TextEditingController _inGameName;
+  XFile? _photo;
+  bool _removePhoto = false;
+  bool _busy = false;
+  String? _error;
+
+  DateTime? get _usernameChangedAt => DateTime.tryParse(widget.profile['username_changed_at']?.toString() ?? '')?.toLocal();
+  bool get _usernameCanChange {
+    final changedAt = _usernameChangedAt;
+    return changedAt == null || DateTime.now().isAfter(changedAt.add(const Duration(days: 7)));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _username = TextEditingController(text: (widget.profile['username'] ?? '').toString());
+    _displayName = TextEditingController(text: (widget.profile['display_name'] ?? '').toString());
+    _bio = TextEditingController(text: (widget.profile['bio'] ?? '').toString());
+    _freeFireId = TextEditingController(text: (widget.profile['free_fire_id'] ?? '').toString());
+    _inGameName = TextEditingController(text: (widget.profile['in_game_name'] ?? '').toString());
+    if (widget.openAvatarOptions) {
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _avatarOptions(); });
+    }
+  }
+
+  @override
+  void dispose() {
+    _username.dispose();
+    _displayName.dispose();
+    _bio.dispose();
+    _freeFireId.dispose();
+    _inGameName.dispose();
+    super.dispose();
+  }
+
+  Future<void> _avatarOptions() async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(child: Wrap(children: [
+        ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Pilih foto dari galeri'), onTap: () => Navigator.pop(context, 'pick')),
+        if (widget.profile['avatar_path'] != null || _photo != null)
+          ListTile(leading: const Icon(Icons.delete_outline, color: Colors.red), title: const Text('Hapus foto profil'), onTap: () => Navigator.pop(context, 'remove')),
+        ListTile(leading: const Icon(Icons.close), title: const Text('Batal'), onTap: () => Navigator.pop(context)),
+      ])),
+    );
+    if (action == 'remove') {
+      setState(() { _removePhoto = true; _photo = null; _error = null; });
+      return;
+    }
+    if (action == 'pick') {
+      try {
+        final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1280);
+        if (picked != null && mounted) {
+          setState(() { _photo = picked; _removePhoto = false; _error = null; });
+        }
+      } catch (_) {
+        if (mounted) setState(() => _error = 'Galeri tidak dapat dibuka. Periksa izin aplikasi.');
+      }
+    }
+  }
+
+  String _usernameCooldownText() {
+    final changed = _usernameChangedAt;
+    if (changed == null || _usernameCanChange) return '';
+    final available = changed.add(const Duration(days: 7));
+    final local = available.toLocal();
+    return 'Username dapat diubah lagi pada ${local.day.toString().padLeft(2, '0')}/${local.month.toString().padLeft(2, '0')}/${local.year}.';
+  }
+
+  Future<void> _save() async {
+    final username = _username.text.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9._]{3,20}$').hasMatch(username)) {
+      setState(() => _error = 'Username harus 3–20 karakter: huruf kecil, angka, titik, atau garis bawah.');
+      return;
+    }
+    if (username != (widget.profile['username'] ?? '').toString() && !_usernameCanChange) {
+      setState(() => _error = _usernameCooldownText());
+      return;
+    }
+    if (_displayName.text.trim().isEmpty) {
+      setState(() => _error = 'Nama tampilan wajib diisi.');
+      return;
+    }
+    final ffid = _freeFireId.text.trim();
+    if (ffid.isNotEmpty && !RegExp(r'^[0-9]{5,20}$').hasMatch(ffid)) {
+      setState(() => _error = 'ID Free Fire harus berisi 5–20 digit angka.');
+      return;
+    }
+
+    setState(() { _busy = true; _error = null; });
+    final oldAvatarPath = widget.profile['avatar_path'] as String?;
+    String? uploadedPath;
+    try {
+      final userId = widget.client.auth.currentUser!.id;
+      String? newAvatarPath = oldAvatarPath;
+      if (_removePhoto) {
+        newAvatarPath = null;
+      } else if (_photo != null) {
+        final bytes = await _photo!.readAsBytes();
+        if (bytes.length > 2 * 1024 * 1024) throw const FormatException('Foto maksimal 2 MB.');
+        final extension = _photo!.name.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+        uploadedPath = '$userId/${DateTime.now().microsecondsSinceEpoch}.$extension';
+        await widget.client.storage.from('avatars').uploadBinary(
+          uploadedPath,
+          bytes,
+          fileOptions: FileOptions(upsert: false, contentType: extension == 'png' ? 'image/png' : 'image/jpeg'),
+        );
+        newAvatarPath = uploadedPath;
+      }
+      await widget.client.from('profiles').update({
+        'username': username,
+        'display_name': _displayName.text.trim(),
+        'bio': _bio.text.trim(),
+        'free_fire_id': ffid,
+        'in_game_name': _inGameName.text.trim(),
+        'avatar_path': newAvatarPath,
+      }).eq('id', userId);
+
+      if (oldAvatarPath != null && oldAvatarPath != newAvatarPath) {
+        try { await widget.client.storage.from('avatars').remove([oldAvatarPath]); } catch (_) {}
+      }
+      final refreshed = await widget.client.from('profiles').select().eq('id', userId).single();
+      if (mounted) Navigator.of(context).pop(Map<String, dynamic>.from(refreshed));
+    } on FormatException catch (e) {
+      if (uploadedPath != null) {
+        try { await widget.client.storage.from('avatars').remove([uploadedPath]); } catch (_) {}
+      }
+      if (mounted) setState(() => _error = e.message);
+    } on PostgrestException catch (e) {
+      if (uploadedPath != null) {
+        try { await widget.client.storage.from('avatars').remove([uploadedPath]); } catch (_) {}
+      }
+      if (!mounted) return;
+      final message = e.message.contains('USERNAME_COOLDOWN')
+          ? _usernameCooldownText()
+          : e.code == '23505'
+              ? 'Username sudah digunakan. Pilih username lain.'
+              : 'Profil gagal disimpan. Periksa koneksi lalu coba kembali.';
+      setState(() => _error = message);
+    } catch (_) {
+      if (uploadedPath != null) {
+        try { await widget.client.storage.from('avatars').remove([uploadedPath]); } catch (_) {}
+      }
+      if (mounted) setState(() => _error = 'Profil gagal disimpan. Periksa koneksi dan kebijakan server.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final avatarPath = _removePhoto ? null : widget.profile['avatar_path'] as String?;
+    ImageProvider? image;
+    if (_photo != null) image = FileImage(File(_photo!.path));
+    else if (avatarPath != null) image = NetworkImage(widget.client.storage.from('avatars').getPublicUrl(avatarPath));
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pengaturan profil')),
+      body: SafeArea(child: ListView(padding: const EdgeInsets.all(20), children: [
+        Center(child: InkWell(
+          onTap: _busy ? null : _avatarOptions,
+          borderRadius: BorderRadius.circular(60),
+          child: CircleAvatar(
+            radius: 48,
+            backgroundColor: _profileGold.withValues(alpha: .2),
+            backgroundImage: image,
+            child: image == null ? const Icon(Icons.person, size: 48, color: _profileGold) : null,
+          ),
+        )),
+        const SizedBox(height: 8),
+        const Center(child: Text('Ketuk foto untuk memilih atau menghapus')),
+        const SizedBox(height: 22),
+        TextField(
+          controller: _username,
+          enabled: _usernameCanChange,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: 'Username', prefixText: '@',
+            helperText: _usernameCanChange ? 'Username dapat diubah satu kali setiap 7 hari.' : _usernameCooldownText(),
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(controller: _displayName, textCapitalization: TextCapitalization.words, maxLength: 60, decoration: const InputDecoration(labelText: 'Nama tampilan')),
+        const SizedBox(height: 14),
+        TextField(controller: _bio, maxLength: 300, maxLines: 3, decoration: const InputDecoration(labelText: 'Bio (opsional)')),
+        const SizedBox(height: 14),
+        TextField(controller: _freeFireId, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ID Free Fire (opsional)')),
+        const SizedBox(height: 14),
+        TextField(controller: _inGameName, maxLength: 60, decoration: const InputDecoration(labelText: 'Nama in-game (opsional)')),
+        if (_error != null) Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ),
+        const SizedBox(height: 20),
+        ElevatedButton(onPressed: _busy ? null : _save, child: Text(_busy ? 'Menyimpan…' : 'Simpan perubahan')),
+      ])),
+    );
+  }
+}

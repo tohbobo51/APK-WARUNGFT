@@ -5,6 +5,8 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'features/chat/chat_page.dart';
+import 'features/profile/profile_settings_page.dart';
 import 'features/score/score_page.dart';
 import 'features/slots/slots_page.dart';
 
@@ -151,12 +153,10 @@ class _OtpLoginState extends State<OtpLogin> {
       const SizedBox(height: 12), Text('Chat WarungFT', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
       const SizedBox(height: 8), const Text('Komunitas turnamen Free Fire', textAlign: TextAlign.center),
       const SizedBox(height: 32), TextField(controller: email, keyboardType: TextInputType.emailAddress, enabled: !sent, decoration: const InputDecoration(labelText: 'Alamat email', prefixIcon: Icon(Icons.email_outlined))),
-      if (sent) ...[const SizedBox(height: 14), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, inputFormatters: [FilteringTextInputFormatter.digitsOnly], decoration: InputDecoration(labelText: 'Kode OTP (6 digit)', prefixIcon: const Icon(Icons.lock_outline), suffixIcon: IconButton(tooltip: 'Salin kode', icon: const Icon(Icons.copy), onPressed: () async { final value = code.text.trim(); if (value.isNotEmpty) { await Clipboard.setData(ClipboardData(text: value)); if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kode disalin'))); } })))],
+      if (sent) ...[const SizedBox(height: 14), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, inputFormatters: [FilteringTextInputFormatter.digitsOnly], decoration: const InputDecoration(labelText: 'Kode OTP (6 digit)', prefixIcon: Icon(Icons.lock_outline)))],
       if (error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
       const SizedBox(height: 18), ElevatedButton(onPressed: busy ? null : (sent ? verify : sendCode), child: Text(busy ? 'Mohon tunggu…' : sent ? 'Verifikasi kode' : 'Kirim kode masuk')),
       if (sent) ...[
-        OutlinedButton.icon(onPressed: () async { final value = code.text.trim(); if (value.isNotEmpty) { await Clipboard.setData(ClipboardData(text: value)); if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kode disalin'))); } }, icon: const Icon(Icons.copy), label: const Text('Salin kode OTP')),
-        TextButton.icon(onPressed: () async { final data = await Clipboard.getData('text/plain'); final match = RegExp(r'(?<!\d)\d{6}(?!\d)').firstMatch(data?.text ?? ''); if (match != null) { code.text = match.group(0)!; } else if (mounted) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Clipboard tidak berisi kode 6 digit'))); } }, icon: const Icon(Icons.content_paste), label: const Text('Tempel kode dari email')),
         TextButton(onPressed: busy ? null : () => setState(() => sent = false), child: const Text('Ganti email')),
       ],
     ]),
@@ -226,9 +226,16 @@ class HomeShell extends StatefulWidget {
 }
 class _HomeShellState extends State<HomeShell> {
   int selected=0;
+  late Map<String,dynamic> currentProfile;
+  @override void initState() { super.initState(); currentProfile=Map<String,dynamic>.from(widget.profile); }
+  @override void didUpdateWidget(covariant HomeShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.profile != widget.profile) currentProfile=Map<String,dynamic>.from(widget.profile);
+  }
+  void _profileUpdated(Map<String,dynamic> value) => setState(()=>currentProfile=value);
   @override Widget build(BuildContext context) {
-    final pages = [const PlaceholderPage(title:'Chat', icon:Icons.chat_bubble_outline, message:'Chat komunitas sedang disiapkan.'), const PlaceholderPage(title:'Grup', icon:Icons.groups_outlined, message:'Grup turnamen sedang disiapkan.'), const SlotsPage(), const ScorePage(), ProfilePage(profile:widget.profile, toggleTheme:widget.toggleTheme, isDark:widget.isDark)];
-    return Scaffold(body: pages[selected], bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.confirmation_number_outlined),label:'Slot'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
+    final pages = [ChatPage(client:supabase), const PlaceholderPage(title:'Grup', icon:Icons.groups_outlined, message:'Fitur grup belum tersedia.'), const SlotsPage(), const ScorePage(), ProfilePage(profile:currentProfile, toggleTheme:widget.toggleTheme, isDark:widget.isDark, onProfileUpdated:_profileUpdated)];
+    return Scaffold(body: IndexedStack(index:selected, children:pages), bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.confirmation_number_outlined),label:'Slot'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
   }
 }
 
@@ -239,8 +246,15 @@ class PlaceholderPage extends StatelessWidget {
 }
 
 class ProfilePage extends StatelessWidget {
-  const ProfilePage({required this.profile, required this.toggleTheme, required this.isDark, super.key});
+  const ProfilePage({required this.profile, required this.toggleTheme, required this.isDark, required this.onProfileUpdated, super.key});
   final Map<String,dynamic> profile; final VoidCallback toggleTheme; final bool isDark;
+  final ValueChanged<Map<String,dynamic>> onProfileUpdated;
+  Future<void> _editProfile(BuildContext context, {bool openAvatarOptions=false}) async {
+    final updated = await Navigator.of(context).push<Map<String,dynamic>>(
+      MaterialPageRoute(builder: (_) => ProfileSettingsPage(client:supabase, profile:profile, openAvatarOptions:openAvatarOptions)),
+    );
+    if (updated != null) onProfileUpdated(updated);
+  }
   Future<void> _deleteAccount(BuildContext context) async {
     final ok = await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('Hapus akun permanen?'),content:const Text('Profil, akses masuk, dan foto profil Anda akan dihapus. Tindakan ini tidak dapat dibatalkan.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('Batal')),TextButton(onPressed:()=>Navigator.pop(c,true),child:const Text('Hapus akun'))]));
     if(ok!=true) return;
@@ -259,13 +273,14 @@ class ProfilePage extends StatelessWidget {
     final role=(profile['role']??'user').toString();
     final badge=role=='owner'?'OWNER':role=='admin'?'ADMIN':'';
     return Scaffold(appBar:AppBar(title:const Text('Profil')),body:ListView(padding:const EdgeInsets.all(20),children:[
-      Center(child:CircleAvatar(radius:42,backgroundColor:gold.withValues(alpha:.2),backgroundImage:profile['avatar_path']==null?null:NetworkImage(supabase.storage.from('avatars').getPublicUrl(profile['avatar_path'])),child:profile['avatar_path']==null?const Icon(Icons.person,color:gold,size:38):null)),
+      Center(child:InkWell(onTap:()=>_editProfile(context,openAvatarOptions:true),borderRadius:BorderRadius.circular(50),child:CircleAvatar(radius:42,backgroundColor:gold.withValues(alpha:.2),backgroundImage:profile['avatar_path']==null?null:NetworkImage(supabase.storage.from('avatars').getPublicUrl(profile['avatar_path'])),child:profile['avatar_path']==null?const Icon(Icons.person,color:gold,size:38):null))),
       const SizedBox(height:14),Center(child:Text(profile['display_name']??'',style:Theme.of(context).textTheme.titleLarge)),
       Center(child:Text('@${profile['username']??''}',style:Theme.of(context).textTheme.bodyMedium)),
       if ((profile['bio']??'').toString().isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Text(profile['bio'],textAlign:TextAlign.center))),
       if ((profile['free_fire_id']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.sports_esports),title:const Text('ID Free Fire'),subtitle:Text(profile['free_fire_id'])),
       if ((profile['in_game_name']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.tag),title:const Text('Nama in-game'),subtitle:Text(profile['in_game_name'])),
       if(badge.isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Chip(label:Text(badge),avatar:const Icon(Icons.verified,size:16),backgroundColor:gold.withValues(alpha:.2)))),
+      const SizedBox(height:10),ListTile(leading:const Icon(Icons.manage_accounts_outlined),title:const Text('Pengaturan profil'),subtitle:const Text('Username, ID, bio, nama, dan foto profil'),onTap:()=>_editProfile(context)),
       const SizedBox(height:24),ListTile(leading:Icon(isDark?Icons.light_mode:Icons.dark_mode),title:const Text('Tema terang/gelap'),trailing:Switch(value:isDark,onChanged:(_)=>toggleTheme())),
       const Divider(),ListTile(leading:const Icon(Icons.logout),title:const Text('Keluar dari perangkat ini'),onTap:()=>supabase.auth.signOut()),
       ListTile(leading:const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:()=>supabase.auth.signOut(scope:SignOutScope.global)),
