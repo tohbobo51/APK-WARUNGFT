@@ -1,6 +1,6 @@
-# Arena Chat — Android
+# Chat WarungFT — Android
 
-Aplikasi Flutter/Dart untuk Arena Chat: OTP email Supabase, profil/username/avatar, bio dan ID Free Fire, lencana role, logout, hapus akun melalui server, tema, serta navigasi bawah. Tab **Skor** mengambil klasemen dan hasil pertandingan WARUNG FT; tab **Slot** membuka portal pendaftaran WARUNG FT di dalam aplikasi.
+Aplikasi Flutter/Dart untuk Chat WarungFT: OTP email Supabase, profil/username/avatar, bio dan ID Free Fire, lencana role, logout, hapus akun melalui server, tema, serta navigasi bawah. Tab **Skor** mengambil klasemen dan hasil pertandingan WARUNG FT; tab **Slot** membuka portal pendaftaran WARUNG FT di dalam aplikasi.
 
 ## Konfigurasi backend
 
@@ -20,6 +20,8 @@ Aplikasi Flutter/Dart untuk Arena Chat: OTP email Supabase, profil/username/avat
 ## Build APK
 
 Workflow GitHub Actions di `.github/workflows/android-apk.yml` berjalan pada `ubuntu-latest` saat perubahan didorong ke `main` dan menyediakan APK release sebagai artifact. Unduh artifact dari halaman Actions pada workflow yang sukses. APK bukan otomatis dirilis ke Google Play.
+
+Untuk signing konsisten, satu kali jalankan `bash scripts/configure_android_signing.sh` pada komputer dengan JDK, OpenSSL, dan GitHub CLI yang memiliki izin mengelola Actions secrets repo. Skrip membuat keystore di `~/.android/chat-warungft-release.jks` dan mengirim secrets signing ke GitHub tanpa mencetak password. Simpan cadangan keystore di tempat aman dan jangan commit ke repository. Jika APK lama ditandatangani dengan key runner sementara yang berbeda, perlu uninstall **satu kali** sebelum memasang APK pertama dengan keystore tetap. Setelah itu, APK build berikutnya dapat dipasang langsung sebagai update.
 
 Untuk build lokal diperlukan Flutter SDK dan Android SDK:
 

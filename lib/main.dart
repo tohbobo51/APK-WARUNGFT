@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -46,7 +47,7 @@ class _ArenaChatAppState extends State<ArenaChatApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Arena Chat',
+    title: 'Chat WarungFT',
     debugShowCheckedModeBanner: false,
     themeMode: mode,
     theme: _theme(Brightness.light),
@@ -124,6 +125,10 @@ class _OtpLoginState extends State<OtpLogin> {
     finally { if (mounted) setState(() => busy = false); }
   }
   Future<void> verify() async {
+    if (!RegExp(r'^\d{6}$').hasMatch(code.text.trim())) {
+      setState(() => error = 'Kode OTP harus tepat 6 digit.');
+      return;
+    }
     setState(() { busy = true; error = null; });
     try {
       await supabase.auth.verifyOTP(email: email.text.trim(), token: code.text.trim(), type: OtpType.email);
@@ -143,13 +148,17 @@ class _OtpLoginState extends State<OtpLogin> {
     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Align(alignment: Alignment.centerRight, child: IconButton(onPressed: widget.toggleTheme, icon: Icon(widget.isDark ? Icons.light_mode : Icons.dark_mode))),
       const SizedBox(height: 24), const Icon(Icons.sports_esports, size: 64, color: gold),
-      const SizedBox(height: 12), Text('Arena Chat', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 12), Text('Chat WarungFT', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
       const SizedBox(height: 8), const Text('Komunitas turnamen Free Fire', textAlign: TextAlign.center),
       const SizedBox(height: 32), TextField(controller: email, keyboardType: TextInputType.emailAddress, enabled: !sent, decoration: const InputDecoration(labelText: 'Alamat email', prefixIcon: Icon(Icons.email_outlined))),
-      if (sent) ...[const SizedBox(height: 14), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, decoration: const InputDecoration(labelText: 'Kode OTP 6 digit', prefixIcon: Icon(Icons.lock_outline)))],
+      if (sent) ...[const SizedBox(height: 14), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, inputFormatters: [FilteringTextInputFormatter.digitsOnly], decoration: InputDecoration(labelText: 'Kode OTP (6 digit)', prefixIcon: const Icon(Icons.lock_outline), suffixIcon: IconButton(tooltip: 'Salin kode', icon: const Icon(Icons.copy), onPressed: () async { final value = code.text.trim(); if (value.isNotEmpty) { await Clipboard.setData(ClipboardData(text: value)); if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kode disalin'))); } })))],
       if (error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
       const SizedBox(height: 18), ElevatedButton(onPressed: busy ? null : (sent ? verify : sendCode), child: Text(busy ? 'Mohon tunggu…' : sent ? 'Verifikasi kode' : 'Kirim kode masuk')),
-      if (sent) TextButton(onPressed: busy ? null : () => setState(() => sent = false), child: const Text('Ganti email')),
+      if (sent) ...[
+        OutlinedButton.icon(onPressed: () async { final value = code.text.trim(); if (value.isNotEmpty) { await Clipboard.setData(ClipboardData(text: value)); if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kode disalin'))); } }, icon: const Icon(Icons.copy), label: const Text('Salin kode OTP')),
+        TextButton.icon(onPressed: () async { final data = await Clipboard.getData('text/plain'); final match = RegExp(r'(?<!\d)\d{6}(?!\d)').firstMatch(data?.text ?? ''); if (match != null) { code.text = match.group(0)!; } else if (mounted) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Clipboard tidak berisi kode 6 digit'))); } }, icon: const Icon(Icons.content_paste), label: const Text('Tempel kode dari email')),
+        TextButton(onPressed: busy ? null : () => setState(() => sent = false), child: const Text('Ganti email')),
+      ],
     ]),
   )))));
 }
@@ -198,7 +207,7 @@ class _ProfileSetupState extends State<ProfileSetup> {
   @override
   Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('Buat profil')),
     body: SafeArea(child: ListView(padding: const EdgeInsets.all(20), children: [
-      const Text('Lengkapi profil untuk mulai menggunakan Arena Chat.'), const SizedBox(height: 22),
+      const Text('Lengkapi profil untuk mulai menggunakan Chat WarungFT.'), const SizedBox(height: 22),
       Center(child: InkWell(onTap: pickPhoto, child: CircleAvatar(radius: 42, backgroundColor: gold.withValues(alpha:.2), backgroundImage: photo == null ? null : FileImage(File(photo!.path)), child: photo == null ? const Icon(Icons.add_a_photo, color: gold) : null))),
       const SizedBox(height: 20), TextField(controller: username, autocorrect: false, decoration: const InputDecoration(labelText: 'Username unik', prefixText: '@', helperText: '3–20 karakter: a-z, 0-9, titik, garis bawah')),
       const SizedBox(height: 14), TextField(controller: displayName, textCapitalization: TextCapitalization.words, decoration: const InputDecoration(labelText: 'Nama tampilan')),
@@ -261,7 +270,7 @@ class ProfilePage extends StatelessWidget {
       const Divider(),ListTile(leading:const Icon(Icons.logout),title:const Text('Keluar dari perangkat ini'),onTap:()=>supabase.auth.signOut()),
       ListTile(leading:const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:()=>supabase.auth.signOut(scope:SignOutScope.global)),
       ListTile(leading:const Icon(Icons.delete_forever,color:Colors.red),title:const Text('Hapus akun',style:TextStyle(color:Colors.red)),onTap:()=>_deleteAccount(context)),
-      const Padding(padding:EdgeInsets.only(top:20),child:Text('Tahap 1 • Arena Chat',textAlign:TextAlign.center)),
+      const Padding(padding:EdgeInsets.only(top:20),child:Text('Tahap 1 • Chat WarungFT',textAlign:TextAlign.center)),
     ]));
   }
 }

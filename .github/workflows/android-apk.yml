@@ -41,6 +41,9 @@ jobs:
           if not manifest.exists():
               raise SystemExit('Android main manifest not found')
           xml = manifest.read_text()
+          xml = re.sub(r'android:label="[^"]*"', 'android:label="Chat WarungFT"', xml, count=1)
+          if 'android:label=' not in xml:
+              xml = xml.replace('<application', '<application android:label="Chat WarungFT"', 1)
           if 'android.permission.INTERNET' not in xml:
               xml, n = re.subn(
                   r'(<manifest\b[^>]*>)',
@@ -51,7 +54,7 @@ jobs:
               )
               if n != 1:
                   raise SystemExit('Could not add INTERNET permission to Android main manifest')
-              manifest.write_text(xml)
+          manifest.write_text(xml)
           p = Path('android/app/build.gradle.kts')
           if p.exists():
               s = p.read_text()
@@ -70,16 +73,62 @@ jobs:
               p.write_text(s)
           PY
 
+      - name: Configure persistent release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "Missing Android signing secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD" >&2
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('android/app/build.gradle.kts')
+          s = p.read_text()
+          signing = '''signingConfigs {
+              create("release") {
+                  storeFile = file("release-keystore.jks")
+                  storePassword = System.getenv("KEYSTORE_PASSWORD")
+                  keyAlias = System.getenv("KEY_ALIAS")
+                  keyPassword = System.getenv("KEY_PASSWORD")
+              }
+          }
+
+          '''
+          s, n = re.subn(r'(?m)^(\s*)buildTypes\s*\{', lambda m: m.group(1) + signing + m.group(1) + 'buildTypes {', s, count=1)
+          if n != 1:
+              raise SystemExit('Could not add release signing config to Gradle')
+          s = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)', 'signingConfig = signingConfigs.getByName("release")', s)
+          m = re.search(r'release\s*\{', s)
+          if not m:
+              raise SystemExit('Release build type not found in Gradle')
+          end = s.find('\n        }', m.end())
+          body = s[m.end():end if end >= 0 else len(s)]
+          if 'signingConfig =' not in body:
+              s = s[:m.end()] + '\n          signingConfig = signingConfigs.getByName("release")' + s[m.end():]
+          p.write_text(s)
+          PY
+
       - name: Resolve Flutter dependencies
         run: flutter pub get
 
       - name: Build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arena-chat-android-apk
+          name: chat-warungft-android-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
