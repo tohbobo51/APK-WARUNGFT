@@ -1,0 +1,262 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+final supabase = Supabase.instance.client;
+const gold = Color(0xFFD9A441);
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await dotenv.load(fileName: '.env');
+  final url = dotenv.env['SUPABASE_URL'] ?? '';
+  final key = dotenv.env['SUPABASE_ANON_KEY'] ?? '';
+  if (url.isEmpty || key.isEmpty) {
+    runApp(const ProviderScope(child: ConfigErrorApp()));
+    return;
+  }
+  await Supabase.initialize(url: url, anonKey: key);
+  runApp(const ProviderScope(child: ArenaChatApp()));
+}
+
+class ConfigErrorApp extends StatelessWidget {
+  const ConfigErrorApp({super.key});
+  @override
+  Widget build(BuildContext context) => const MaterialApp(
+    home: Scaffold(body: Center(child: Padding(
+      padding: EdgeInsets.all(24),
+      child: Text('Konfigurasi Supabase belum diisi. Periksa file .env.'),
+    ))),
+  );
+}
+
+class ArenaChatApp extends StatefulWidget {
+  const ArenaChatApp({super.key});
+  @override
+  State<ArenaChatApp> createState() => _ArenaChatAppState();
+}
+
+class _ArenaChatAppState extends State<ArenaChatApp> {
+  ThemeMode mode = ThemeMode.dark;
+  void toggleTheme() => setState(() => mode = mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Arena Chat',
+    debugShowCheckedModeBanner: false,
+    themeMode: mode,
+    theme: _theme(Brightness.light),
+    darkTheme: _theme(Brightness.dark),
+    home: AuthGate(toggleTheme: toggleTheme, isDark: mode == ThemeMode.dark),
+  );
+
+  ThemeData _theme(Brightness brightness) {
+    final dark = brightness == Brightness.dark;
+    final scheme = ColorScheme.fromSeed(seedColor: gold, brightness: brightness,
+      surface: dark ? const Color(0xFF151515) : const Color(0xFFFFFBF2));
+    return ThemeData(useMaterial3: true, colorScheme: scheme,
+      scaffoldBackgroundColor: dark ? const Color(0xFF101010) : const Color(0xFFFFFBF2),
+      appBarTheme: const AppBarTheme(centerTitle: false),
+      inputDecorationTheme: InputDecorationTheme(
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+        filled: true, contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
+      elevatedButtonTheme: ElevatedButtonThemeData(style: ElevatedButton.styleFrom(
+        backgroundColor: gold, foregroundColor: Colors.black, minimumSize: const Size.fromHeight(50),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)))),
+    );
+  }
+}
+
+class AuthGate extends StatelessWidget {
+  const AuthGate({required this.toggleTheme, required this.isDark, super.key});
+  final VoidCallback toggleTheme;
+  final bool isDark;
+  @override
+  Widget build(BuildContext context) => StreamBuilder<AuthState>(
+    stream: supabase.auth.onAuthStateChange,
+    builder: (context, snapshot) {
+      final session = supabase.auth.currentSession;
+      if (session == null) return OtpLogin(toggleTheme: toggleTheme, isDark: isDark);
+      return FutureBuilder<Map<String, dynamic>?>(
+        future: supabase.from('profiles').select().eq('id', session.user.id).maybeSingle(),
+        builder: (context, profile) {
+          if (profile.connectionState != ConnectionState.done) return const LoadingPage();
+          if (profile.hasError) return ErrorPage(message: 'Profil gagal dimuat: ${profile.error}');
+          final row = profile.data;
+          if (row == null || row['username'] == null || (row['username'] as String).isEmpty) {
+            return ProfileSetup(toggleTheme: toggleTheme, isDark: isDark);
+          }
+          return HomeShell(profile: row, toggleTheme: toggleTheme, isDark: isDark);
+        },
+      );
+    },
+  );
+}
+
+class OtpLogin extends StatefulWidget {
+  const OtpLogin({required this.toggleTheme, required this.isDark, super.key});
+  final VoidCallback toggleTheme;
+  final bool isDark;
+  @override
+  State<OtpLogin> createState() => _OtpLoginState();
+}
+class _OtpLoginState extends State<OtpLogin> {
+  final email = TextEditingController();
+  final code = TextEditingController();
+  bool sent = false, busy = false;
+  String? error;
+  Future<void> sendCode() async {
+    setState(() { busy = true; error = null; });
+    try {
+      await supabase.auth.signInWithOtp(email: email.text.trim(), shouldCreateUser: true);
+      setState(() => sent = true);
+    } catch (e) { setState(() => error = 'Kode tidak dapat dikirim. Periksa email dan pengaturan OTP.'); }
+    finally { if (mounted) setState(() => busy = false); }
+  }
+  Future<void> verify() async {
+    setState(() { busy = true; error = null; });
+    try {
+      await supabase.auth.verifyOTP(email: email.text.trim(), token: code.text.trim(), type: OtpType.email);
+      final user = supabase.auth.currentUser!;
+      final existing = await supabase.from('profiles').select('id').eq('id', user.id).maybeSingle();
+      if (existing == null) {
+        await supabase.from('profiles').insert({'id': user.id, 'display_name': user.email?.split('@').first ?? '', 'role': 'user'});
+      }
+    } catch (e) { setState(() => error = 'Kode salah atau kedaluwarsa. Silakan coba lagi.'); }
+    finally { if (mounted) setState(() => busy = false); }
+  }
+  @override
+  void dispose() { email.dispose(); code.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => Scaffold(body: SafeArea(child: Center(child: SingleChildScrollView(
+    padding: const EdgeInsets.all(24), child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Align(alignment: Alignment.centerRight, child: IconButton(onPressed: widget.toggleTheme, icon: Icon(widget.isDark ? Icons.light_mode : Icons.dark_mode))),
+      const SizedBox(height: 24), const Icon(Icons.sports_esports, size: 64, color: gold),
+      const SizedBox(height: 12), Text('Arena Chat', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8), const Text('Komunitas turnamen Free Fire', textAlign: TextAlign.center),
+      const SizedBox(height: 32), TextField(controller: email, keyboardType: TextInputType.emailAddress, enabled: !sent, decoration: const InputDecoration(labelText: 'Alamat email', prefixIcon: Icon(Icons.email_outlined))),
+      if (sent) ...[const SizedBox(height: 14), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, decoration: const InputDecoration(labelText: 'Kode OTP 6 digit', prefixIcon: Icon(Icons.lock_outline)))],
+      if (error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+      const SizedBox(height: 18), ElevatedButton(onPressed: busy ? null : (sent ? verify : sendCode), child: Text(busy ? 'Mohon tunggu…' : sent ? 'Verifikasi kode' : 'Kirim kode masuk')),
+      if (sent) TextButton(onPressed: busy ? null : () => setState(() => sent = false), child: const Text('Ganti email')),
+    ]),
+  )))));
+}
+
+class ProfileSetup extends StatefulWidget {
+  const ProfileSetup({required this.toggleTheme, required this.isDark, super.key});
+  final VoidCallback toggleTheme; final bool isDark;
+  @override
+  State<ProfileSetup> createState() => _ProfileSetupState();
+}
+class _ProfileSetupState extends State<ProfileSetup> {
+  final username = TextEditingController(), displayName = TextEditingController();
+  final bio = TextEditingController(), freeFireId = TextEditingController(), inGameName = TextEditingController();
+  XFile? photo; bool busy = false; String? error;
+  Future<void> pickPhoto() async { final p = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1280); if (p != null) setState(() => photo = p); }
+  Future<void> save() async {
+    final u = username.text.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9._]{3,20}$').hasMatch(u)) { setState(() => error = 'Username harus 3–20 karakter: huruf kecil, angka, titik, atau garis bawah.'); return; }
+    if (displayName.text.trim().isEmpty) { setState(() => error = 'Nama tampilan wajib diisi.'); return; }
+    setState(() {busy=true; error=null;});
+    try {
+      final id = supabase.auth.currentUser!.id;
+      final old = await supabase.from('profiles').select('id').eq('id', id).maybeSingle();
+      String? avatarPath;
+      if (photo != null) {
+        final bytes = await photo!.readAsBytes();
+        if (bytes.length > 2 * 1024 * 1024) {
+          throw const FormatException('Foto melebihi batas 2 MB.');
+        }
+        avatarPath = '$id/avatar.jpg';
+        await supabase.storage.from('avatars').uploadBinary(avatarPath, bytes, fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'));
+      }
+      final values = {'username': u, 'display_name': displayName.text.trim(), 'bio': bio.text.trim(), 'free_fire_id': freeFireId.text.trim(), 'in_game_name': inGameName.text.trim(), if (avatarPath != null) 'avatar_path': avatarPath};
+      if (old == null) { await supabase.from('profiles').insert({'id': id, ...values, 'role': 'user'}); }
+      else { await supabase.from('profiles').update(values).eq('id', id); }
+      await supabase.auth.refreshSession();
+      if (mounted) setState(() {});
+    } on PostgrestException catch (e) {
+      setState(() => error = e.code == '23505' ? 'Username sudah dipakai. Pilih username lain.' : 'Profil gagal disimpan. Periksa koneksi dan kebijakan server.');
+    } on FormatException catch (e) { setState(() => error = e.message); }
+    catch (_) { setState(() => error = 'Profil gagal disimpan. Periksa koneksi dan konfigurasi foto profil.'); }
+    finally { if (mounted) setState(() => busy=false); }
+  }
+  @override
+  void dispose() { username.dispose(); displayName.dispose(); bio.dispose(); freeFireId.dispose(); inGameName.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: const Text('Buat profil')),
+    body: SafeArea(child: ListView(padding: const EdgeInsets.all(20), children: [
+      const Text('Lengkapi profil untuk mulai menggunakan Arena Chat.'), const SizedBox(height: 22),
+      Center(child: InkWell(onTap: pickPhoto, child: CircleAvatar(radius: 42, backgroundColor: gold.withValues(alpha:.2), backgroundImage: photo == null ? null : FileImage(File(photo!.path)), child: photo == null ? const Icon(Icons.add_a_photo, color: gold) : null))),
+      const SizedBox(height: 20), TextField(controller: username, autocorrect: false, decoration: const InputDecoration(labelText: 'Username unik', prefixText: '@', helperText: '3–20 karakter: a-z, 0-9, titik, garis bawah')),
+      const SizedBox(height: 14), TextField(controller: displayName, textCapitalization: TextCapitalization.words, decoration: const InputDecoration(labelText: 'Nama tampilan')),
+      const SizedBox(height: 14), TextField(controller: bio, maxLength: 300, maxLines: 3, decoration: const InputDecoration(labelText: 'Bio (opsional)')),
+      const SizedBox(height: 14), TextField(controller: freeFireId, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ID Free Fire (opsional)')),
+      const SizedBox(height: 14), TextField(controller: inGameName, decoration: const InputDecoration(labelText: 'Nama in-game (opsional)')),
+      if (error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+      const SizedBox(height: 20), ElevatedButton(onPressed: busy ? null : save, child: Text(busy ? 'Menyimpan…' : 'Simpan profil')),
+    ])));
+}
+
+class HomeShell extends StatefulWidget {
+  const HomeShell({required this.profile, required this.toggleTheme, required this.isDark, super.key});
+  final Map<String,dynamic> profile; final VoidCallback toggleTheme; final bool isDark;
+  @override State<HomeShell> createState() => _HomeShellState();
+}
+class _HomeShellState extends State<HomeShell> {
+  int selected=0;
+  @override Widget build(BuildContext context) {
+    final pages = [const PlaceholderPage(title:'Chat', icon:Icons.chat_bubble_outline, message:'Percakapan akan tersedia pada Tahap 3.'), const PlaceholderPage(title:'Grup', icon:Icons.groups_outlined, message:'Grup turnamen akan tersedia pada Tahap 2.'), const PlaceholderPage(title:'Skor', icon:Icons.emoji_events_outlined, message:'Klasemen tersedia pada Tahap 5.'), ProfilePage(profile:widget.profile, toggleTheme:widget.toggleTheme, isDark:widget.isDark)];
+    return Scaffold(body: pages[selected], bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
+  }
+}
+
+class PlaceholderPage extends StatelessWidget {
+  const PlaceholderPage({required this.title, required this.icon, required this.message, super.key});
+  final String title,message; final IconData icon;
+  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(title)),body:Center(child:Padding(padding:const EdgeInsets.all(28),child:Column(mainAxisSize:MainAxisSize.min,children:[Icon(icon,size:54,color:gold),const SizedBox(height:14),Text(message,textAlign:TextAlign.center)]))));
+}
+
+class ProfilePage extends StatelessWidget {
+  const ProfilePage({required this.profile, required this.toggleTheme, required this.isDark, super.key});
+  final Map<String,dynamic> profile; final VoidCallback toggleTheme; final bool isDark;
+  Future<void> _deleteAccount(BuildContext context) async {
+    final ok = await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('Hapus akun permanen?'),content:const Text('Profil, akses masuk, dan foto profil Anda akan dihapus. Tindakan ini tidak dapat dibatalkan.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('Batal')),TextButton(onPressed:()=>Navigator.pop(c,true),child:const Text('Hapus akun'))]));
+    if(ok!=true) return;
+    try {
+      final response = await supabase.functions.invoke('delete-account');
+      if (response.status >= 200 && response.status < 300) {
+        await supabase.auth.signOut(scope: SignOutScope.local);
+      } else if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Akun belum terhapus. Silakan coba lagi.')));
+      }
+    } catch (_) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Penghapusan gagal. Periksa koneksi lalu coba lagi.')));
+    }
+  }
+  @override Widget build(BuildContext context) {
+    final role=(profile['role']??'user').toString();
+    final badge=role=='owner'?'OWNER':role=='admin'?'ADMIN':'';
+    return Scaffold(appBar:AppBar(title:const Text('Profil')),body:ListView(padding:const EdgeInsets.all(20),children:[
+      Center(child:CircleAvatar(radius:42,backgroundColor:gold.withValues(alpha:.2),backgroundImage:profile['avatar_path']==null?null:NetworkImage(supabase.storage.from('avatars').getPublicUrl(profile['avatar_path'])),child:profile['avatar_path']==null?const Icon(Icons.person,color:gold,size:38):null)),
+      const SizedBox(height:14),Center(child:Text(profile['display_name']??'',style:Theme.of(context).textTheme.titleLarge)),
+      Center(child:Text('@${profile['username']??''}',style:Theme.of(context).textTheme.bodyMedium)),
+      if ((profile['bio']??'').toString().isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Text(profile['bio'],textAlign:TextAlign.center))),
+      if ((profile['free_fire_id']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.sports_esports),title:const Text('ID Free Fire'),subtitle:Text(profile['free_fire_id'])),
+      if ((profile['in_game_name']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.tag),title:const Text('Nama in-game'),subtitle:Text(profile['in_game_name'])),
+      if(badge.isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Chip(label:Text(badge),avatar:const Icon(Icons.verified,size:16),backgroundColor:gold.withValues(alpha:.2)))),
+      const SizedBox(height:24),ListTile(leading:Icon(isDark?Icons.light_mode:Icons.dark_mode),title:const Text('Tema terang/gelap'),trailing:Switch(value:isDark,onChanged:(_)=>toggleTheme())),
+      const Divider(),ListTile(leading:const Icon(Icons.logout),title:const Text('Keluar dari perangkat ini'),onTap:()=>supabase.auth.signOut()),
+      ListTile(leading:const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:()=>supabase.auth.signOut(scope:SignOutScope.global)),
+      ListTile(leading:const Icon(Icons.delete_forever,color:Colors.red),title:const Text('Hapus akun',style:TextStyle(color:Colors.red)),onTap:()=>_deleteAccount(context)),
+      const Padding(padding:EdgeInsets.only(top:20),child:Text('Tahap 1 • Arena Chat',textAlign:TextAlign.center)),
+    ]));
+  }
+}
+
+class LoadingPage extends StatelessWidget { const LoadingPage({super.key}); @override Widget build(BuildContext context)=>const Scaffold(body:Center(child:CircularProgressIndicator())); }
+class ErrorPage extends StatelessWidget { const ErrorPage({required this.message,super.key}); final String message; @override Widget build(BuildContext context)=>Scaffold(body:Center(child:Padding(padding:const EdgeInsets.all(20),child:Text(message,textAlign:TextAlign.center)))); }
