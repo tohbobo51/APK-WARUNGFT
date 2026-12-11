@@ -41,7 +41,7 @@ else
 fi
 
 set -o pipefail
-base64 -w0 "$KEYSTORE_PATH" | gh secret set ANDROID_KEYSTORE_BASE64 --repo "$REPO"
+base64 "$KEYSTORE_PATH" | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64 --repo "$REPO"
 printf '%s' "$STORE_PASSWORD" | gh secret set ANDROID_KEYSTORE_PASSWORD --repo "$REPO"
 printf '%s' "$KEY_ALIAS" | gh secret set ANDROID_KEY_ALIAS --repo "$REPO"
 printf '%s' "$KEY_PASSWORD" | gh secret set ANDROID_KEY_PASSWORD --repo "$REPO"
