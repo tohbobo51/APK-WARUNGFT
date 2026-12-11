@@ -258,6 +258,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
   final _scroll = ScrollController();
   List<Map<String, dynamic>> _messages = [];
   PlatformFile? _attachment;
+  int? _attachmentSize;
   bool _loading = true;
   bool _sending = false;
   Timer? _poll;
@@ -308,22 +309,20 @@ class _DirectChatPageState extends State<DirectChatPage> {
 
   Future<void> _pickFile() async {
     try {
-      final result = await FilePicker.pickFiles(
-        type: FileType.any,
-        allowMultiple: false,
-        withData: true,
-      );
-      if (!mounted || result == null || result.files.isEmpty) return;
-      final file = result.files.single;
-      if (file.bytes == null) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('File tidak dapat dibaca dari perangkat.')));
+      final files = await FilePicker.pickFiles(type: FileType.any);
+      if (!mounted || files.isEmpty) return;
+      final file = files.first;
+      final size = await file.length();
+      if (!mounted) return;
+      if (size == null) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran file tidak dapat dibaca.')));
         return;
       }
-      if (file.size > 20 * 1024 * 1024) {
+      if (size > 20 * 1024 * 1024) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran lampiran maksimal 20 MB.')));
         return;
       }
-      setState(() => _attachment = file);
+      setState(() { _attachment = file; _attachmentSize = size; });
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pemilih file tidak dapat dibuka.')));
     }
@@ -352,15 +351,19 @@ class _DirectChatPageState extends State<DirectChatPage> {
     if (_sending || (body.isEmpty && file == null)) return;
     setState(() => _sending = true);
     String? uploadedPath;
+    int? uploadedSize;
     try {
       String? mime;
       if (file != null) {
+        final bytes = await file.readAsBytes();
+        if (bytes.length > 20 * 1024 * 1024) throw const FormatException('Ukuran lampiran maksimal 20 MB.');
+        uploadedSize = bytes.length;
         final safeName = file.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
         mime = _mimeFor(safeName);
         uploadedPath = '${widget.conversationId}/${DateTime.now().microsecondsSinceEpoch}_$safeName';
         await widget.client.storage.from('chat-attachments').uploadBinary(
           uploadedPath,
-          file.bytes!,
+          bytes,
           fileOptions: FileOptions(contentType: mime, upsert: false),
         );
       }
@@ -372,12 +375,12 @@ class _DirectChatPageState extends State<DirectChatPage> {
           'attachment_path': uploadedPath,
           'attachment_name': file.name,
           'attachment_mime': mime,
-          'attachment_size': file.size,
+          'attachment_size': uploadedSize,
         },
       });
       if (!mounted) return;
       _text.clear();
-      setState(() => _attachment = null);
+      setState(() { _attachment = null; _attachmentSize = null; });
       await _loadMessages();
     } catch (e) {
       if (uploadedPath != null) {
@@ -502,8 +505,8 @@ class _DirectChatPageState extends State<DirectChatPage> {
           ListTile(
             leading: const Icon(Icons.attach_file),
             title: Text(_attachment!.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text('${(_attachment!.size / (1024 * 1024)).toStringAsFixed(1)} MB'),
-            trailing: IconButton(onPressed: () => setState(() => _attachment = null), icon: const Icon(Icons.close)),
+            subtitle: Text('${((_attachmentSize ?? 0) / (1024 * 1024)).toStringAsFixed(1)} MB'),
+            trailing: IconButton(onPressed: () => setState(() { _attachment = null; _attachmentSize = null; }), icon: const Icon(Icons.close)),
           ),
         SafeArea(
           top: false,
