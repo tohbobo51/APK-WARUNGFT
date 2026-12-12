@@ -54,6 +54,15 @@ jobs:
               )
               if n != 1:
                   raise SystemExit('Could not add INTERNET permission to Android main manifest')
+          if 'firebase_crashlytics_collection_enabled' not in xml:
+              xml, n = re.subn(
+                  r'</application>',
+                  '        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />\n    </application>',
+                  xml,
+                  count=1,
+              )
+              if n != 1:
+                  raise SystemExit('Could not disable Crashlytics auto-collection in generated Android manifest')
           manifest.write_text(xml)
           p = Path('android/app/build.gradle.kts')
           if p.exists():
@@ -144,6 +153,33 @@ jobs:
                   app_text, count=1)
               if n != 1:
                   fail('Tidak bisa mengaktifkan plugin Google Services di app Gradle.')
+              app.write_text(app_text)
+
+          crashlytics_plugin = 'com.google.firebase.crashlytics'
+          settings_text = settings.read_text()
+          if crashlytics_plugin not in settings_text:
+              pat = r'(?m)^([ \t]*)id\s*\(?\s*"com\.google\.gms\.google-services"\s*\)?\s*version\s*"[^"]+"\s*apply\s*false[ \t]*$'
+              settings_text, n = re.subn(
+                  pat,
+                  lambda mm: mm.group(0) + '\n' + mm.group(1)
+                      + ('id("%s") version "3.0.6" apply false' % crashlytics_plugin if settings.suffix == '.kts'
+                         else 'id "%s" version "3.0.6" apply false' % crashlytics_plugin),
+                  settings_text, count=1)
+              if n != 1:
+                  fail('Tidak bisa menambahkan plugin Crashlytics ke settings Gradle.')
+              settings.write_text(settings_text)
+
+          app_text = app.read_text()
+          if crashlytics_plugin not in app_text:
+              pat = r'(?m)^([ \t]*)id\s*\(?\s*"com\.google\.gms\.google-services"\s*\)?[ \t]*$'
+              app_text, n = re.subn(
+                  pat,
+                  lambda mm: mm.group(0) + '\n' + mm.group(1)
+                      + ('id("%s")' % crashlytics_plugin if app.suffix == '.kts'
+                         else 'id "%s"' % crashlytics_plugin),
+                  app_text, count=1)
+              if n != 1:
+                  fail('Tidak bisa mengaktifkan plugin Crashlytics di app Gradle.')
               app.write_text(app_text)
           print('Firebase config OK untuk', app_id)
           PY
