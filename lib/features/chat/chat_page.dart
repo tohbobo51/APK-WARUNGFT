@@ -28,17 +28,30 @@ class _ChatPageState extends State<ChatPage> {
   bool _loading = true;
   String? _error;
   Timer? _refreshTimer;
+  RealtimeChannel? _listChannel;
 
   @override
   void initState() {
     super.initState();
     _refresh();
-    _refreshTimer = Timer.periodic(const Duration(seconds: 8), (_) => _refresh(silent: true));
+    _listChannel = widget.client.channel('direct-chat-list')
+      .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'direct_messages', callback: (_) => _refresh(silent: true))
+      .onPostgresChanges(event: PostgresChangeEvent.all, schema: 'public', table: 'direct_conversations', callback: (_) => _refresh(silent: true))
+      .subscribe((status, _) {
+        if (!mounted) return;
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          _refreshTimer?.cancel();
+          _refreshTimer = null;
+        } else if (_refreshTimer == null) {
+          _refreshTimer = Timer.periodic(const Duration(seconds: 8), (_) => _refresh(silent: true));
+        }
+      });
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    if (_listChannel != null) widget.client.removeChannel(_listChannel!);
     super.dispose();
   }
 
@@ -195,7 +208,7 @@ class _UserSearchSheetState extends State<_UserSearchSheet> {
 
   void _changed(String value) {
     _debounce?.cancel();
-    if (value.trim().length < 2) {
+    if (value.trim().length < 3) {
       setState(() { _results = []; _error = null; _loading = false; });
       return;
     }
@@ -239,8 +252,8 @@ class _UserSearchSheetState extends State<_UserSearchSheet> {
                     ? const Center(child: CircularProgressIndicator())
                     : _error != null
                         ? Center(child: Text(_error!))
-                        : _controller.text.trim().length < 2
-                            ? const Center(child: Text('Masukkan minimal 2 karakter username.'))
+                        : _controller.text.trim().length < 3
+                            ? const Center(child: Text('Masukkan minimal 3 karakter username.'))
                             : _results.isEmpty
                                 ? const Center(child: Text('Tidak ada pengguna yang cocok.'))
                                 : ListView.builder(
@@ -292,7 +305,6 @@ class _DirectChatPageState extends State<DirectChatPage> {
   void initState() {
     super.initState();
     _loadMessages();
-    _poll = Timer.periodic(const Duration(seconds: 5), (_) => _loadMessages());
     _channel = widget.client.channel('direct-chat-${widget.conversationId}')
       .onPostgresChanges(
         event: PostgresChangeEvent.all,
@@ -305,7 +317,15 @@ class _DirectChatPageState extends State<DirectChatPage> {
         ),
         callback: (_) => _loadMessages(),
       )
-      .subscribe();
+      .subscribe((status, _) {
+        if (!mounted) return;
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          _poll?.cancel();
+          _poll = null;
+        } else if (_poll == null) {
+          _poll = Timer.periodic(const Duration(seconds: 5), (_) => _loadMessages());
+        }
+      });
   }
 
   @override
@@ -509,6 +529,37 @@ class _DirectChatPageState extends State<DirectChatPage> {
     }
   }
 
+  Future<void> _moderateUser(String action) async {
+    final target = widget.partner['id']?.toString();
+    if (target == null) return;
+    if (action == 'block') {
+      try {
+        await widget.client.rpc('block_chat_user', params: {'target_user_id': target});
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pengguna diblokir. Pesan baru antara kalian ditolak.')));
+      } catch (_) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pengguna belum dapat diblokir. Coba lagi.')));
+      }
+      return;
+    }
+    final reason = TextEditingController();
+    final submitted = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Laporkan pengguna'),
+      content: TextField(controller: reason, maxLines: 4, maxLength: 1000, decoration: const InputDecoration(hintText: 'Jelaskan alasan laporan')),
+      actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Batal')),
+        FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Kirim laporan'))],
+    ));
+    if (submitted != true) { reason.dispose(); return; }
+    try {
+      await widget.client.rpc('report_chat_user', params: {
+        'target_user_id': target, 'report_reason': reason.text.trim(), 'target_conversation_id': widget.conversationId,
+      });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Laporan terkirim. Terima kasih telah membantu menjaga komunitas.')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Laporan tidak terkirim. Pastikan alasan minimal 3 karakter.')));
+    } finally { reason.dispose(); }
+  }
+
   String _clock(dynamic value) {
     final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
     if (date == null) return '';
@@ -578,6 +629,13 @@ class _DirectChatPageState extends State<DirectChatPage> {
             Text('@${widget.partner['username'] ?? ''}', style: Theme.of(context).textTheme.labelSmall),
           ])),
         ]),
+        actions: [PopupMenuButton<String>(
+          onSelected: _moderateUser,
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'report', child: Text('Laporkan pengguna')),
+            PopupMenuItem(value: 'block', child: Text('Blokir pengguna')),
+          ],
+        )],
       ),
       body: Column(children: [
         Expanded(
