@@ -143,7 +143,7 @@ class ChatStore {
         'id': row['id'].toString(),
         'group_id': row['group_id'].toString(),
         'sender_id': row['sender_id']?.toString(),
-        'message_kind': row['message_kind'] ?? 'user',
+        'message_kind': row['message_kind'] ?? (row['sender_id'] == null ? 'bot' : 'user'),
         'body': row['body'],
         'attachment_path': row['attachment_path'],
         'attachment_name': row['attachment_name'],

@@ -50,7 +50,7 @@ class _GroupsPageState extends State<GroupsPage> {
       final unreadCounts = <String, int>{};
       if (ids.isNotEmpty) {
         final messageRows = await widget.client.from('group_messages')
-            .select('id,group_id,sender_id,message_kind,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at')
+            .select('id,group_id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at')
             .inFilter('group_id', ids.toList())
             .order('created_at', ascending: false)
             .limit(500);
@@ -218,7 +218,7 @@ class _GroupRoomState extends State<_GroupRoom> {
 
   Future<void> _load() async {
     try {
-      final msgRows = await widget.client.from('group_messages').select('id,group_id,sender_id,message_kind,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at').eq('group_id', _id).order('created_at', ascending: false).limit(100);
+      final msgRows = await widget.client.from('group_messages').select('id,group_id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at').eq('group_id', _id).order('created_at', ascending: false).limit(100);
       final remote = List<Map<String, dynamic>>.from(msgRows as List);
       await ChatStore.forUser(widget.client.auth.currentUser!.id).cacheGroupMessages(remote);
       final memberRows = await widget.client.rpc('list_group_roster', params: {'p_group': _id});
@@ -472,7 +472,7 @@ class _GroupRoomState extends State<_GroupRoom> {
   Widget _dateSeparator(dynamic timestamp) => Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Center(child: DecoratedBox(decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(14)), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5), child: Text(ChatTime.dayLabel(timestamp), style: Theme.of(context).textTheme.labelSmall)))));
 
   Widget _messageTile(Map<String, dynamic> m) {
-    final isBot = m['message_kind'] == 'bot';
+    final isBot = m['message_kind'] == 'bot' || m['sender_id'] == null;
     final own = m['sender_id']?.toString() == widget.client.auth.currentUser?.id;
     final sender = isBot ? 'Bot WarungFT' : (_memberLabels[m['sender_id']?.toString()] ?? 'Anggota');
     final body = (m['body'] ?? '').toString();
