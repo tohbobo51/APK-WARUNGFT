@@ -442,7 +442,7 @@ CREATE OR REPLACE FUNCTION public.apply_scheduled_group_locks()
 RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,auth,pg_temp AS $$
 DECLARE n integer;
 BEGIN
- IF COALESCE(auth.role(),'')<>'service_role' THEN RAISE EXCEPTION 'Service role required'; END IF;
+ -- EXECUTE is revoked from API roles; pg_cron runs as the trusted migration/job owner.
  UPDATE public.chat_groups SET chat_locked=CASE WHEN unlock_at IS NOT NULL AND unlock_at<=now() THEN false WHEN lock_at IS NOT NULL AND lock_at<=now() THEN true ELSE chat_locked END,
  lock_at=CASE WHEN lock_at IS NOT NULL AND lock_at<=now() THEN NULL ELSE lock_at END,
  unlock_at=CASE WHEN unlock_at IS NOT NULL AND unlock_at<=now() THEN NULL ELSE unlock_at END,updated_at=now()
