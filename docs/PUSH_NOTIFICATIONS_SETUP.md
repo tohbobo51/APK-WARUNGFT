@@ -2,7 +2,7 @@
 
 ## Current status
 
-FCM push delivery, crash reporting, and remote maintenance/announcement UI are **not enabled** in this repository. It currently has no Firebase references, Firebase Flutter packages, `google-services.json`, or Android Gradle project files. The new migration `202612130005_notifications_admin_platform.sql` is database groundwork only; it does not send notifications or collect crash reports.
+The Flutter client has Firebase Core/Messaging packages and token registration/foreground handling, while `.github/workflows/android-apk.yml` injects `GOOGLE_SERVICES_JSON` into the generated Android project. A server-side FCM sender and remote maintenance/announcement UI are **not enabled**. Firebase Crashlytics is configured for release builds; uncaught Flutter/Dart errors are recorded with generic error text so raw exception text is not forwarded. Verify a test release crash in Firebase Console before treating reporting as operational. The migration `202612130005_notifications_admin_platform.sql` is database groundwork only; it does not send push notifications or collect crash reports.
 
 ## Database groundwork
 

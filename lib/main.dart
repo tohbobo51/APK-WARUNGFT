@@ -10,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'features/app_gate/app_gate.dart';
 import 'features/chat/chat_page.dart';
 import 'features/notifications/push_service.dart';
+import 'features/notifications/crash_reporting.dart';
 import 'features/groups/groups_page.dart';
 import 'features/admin/admin_page.dart';
 import 'features/profile/profile_settings_page.dart';
@@ -30,6 +31,7 @@ Future<void> main() async {
   }
   await Supabase.initialize(url: url, anonKey: key);
   await PushService.init();
+  await CrashReporting.init();
   supabase.auth.onAuthStateChange.listen((state) {
     if (state.event == AuthChangeEvent.signedOut) PushService.stop();
   });
