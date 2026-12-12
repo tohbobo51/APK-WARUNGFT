@@ -6,7 +6,7 @@ Kebijakan ini menjelaskan data yang diproses oleh aplikasi Chat WarungFT. Untuk 
 
 ## Data yang diproses
 
-Aplikasi menggunakan alamat email untuk autentikasi OTP dan Supabase Auth. Profil dapat memuat username, nama tampilan, bio, ID game, serta foto profil. Chat memproses isi pesan, metadata lampiran, dan laporan penyalahgunaan. Pengguna dapat memilih file untuk dikirim; file lampiran disimpan sementara di Supabase Storage. Skor dan Slot membuka layanan web WARUNG FT, yang memiliki kebijakan privasinya sendiri.
+Aplikasi menggunakan alamat email untuk autentikasi OTP dan Supabase Auth. Profil dapat memuat username, nama tampilan, bio, ID game, serta foto profil. Chat memproses isi pesan, metadata lampiran, dan laporan penyalahgunaan. Pengguna dapat memilih file untuk dikirim; file lampiran disimpan sementara di Supabase Storage. Izin kamera digunakan hanya saat pengguna memilih mengambil foto untuk lampiran chat; foto diproses di perangkat dan baru diunggah setelah pengguna mengirimkannya. Skor dan Slot membuka layanan web WARUNG FT, yang memiliki kebijakan privasinya sendiri.
 
 ## Penyimpanan, akses, dan retensi
 

@@ -54,6 +54,14 @@ jobs:
               )
               if n != 1:
                   raise SystemExit('Could not add INTERNET permission to Android main manifest')
+          if 'android.permission.CAMERA' not in xml:
+              xml = xml.replace(
+                  '<application',
+                  '    <uses-permission android:name="android.permission.CAMERA" />\n'
+                  '    <uses-feature android:name="android.hardware.camera.any" android:required="false" />\n'
+                  '<application',
+                  1,
+              )
           manifest.write_text(xml)
           p = Path('android/app/build.gradle.kts')
           if p.exists():
@@ -192,6 +200,12 @@ jobs:
 
       - name: Resolve Flutter dependencies
         run: flutter pub get
+
+      - name: Analyze Flutter source
+        run: flutter analyze
+
+      - name: Run Flutter tests
+        run: flutter test
 
       - name: Build release APK
         env:

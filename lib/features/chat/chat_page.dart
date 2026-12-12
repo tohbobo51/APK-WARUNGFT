@@ -6,14 +6,22 @@ import 'package:file_picker/file_picker.dart';
 import 'package:file_saver/file_saver.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'chat_store.dart';
+import 'chat_time.dart';
 
 const _chatGold = Color(0xFFD9A441);
+
+class _SelectedChatAttachment {
+  const _SelectedChatAttachment({required this.name, required this.readBytes});
+  final String name;
+  final Future<Uint8List> Function() readBytes;
+}
 
 class ChatPage extends StatefulWidget {
   const ChatPage({required this.client, super.key});
@@ -27,6 +35,8 @@ class _ChatPageState extends State<ChatPage> {
   List<Map<String, dynamic>> _conversations = [];
   List<Map<String, dynamic>> _requests = [];
   bool _loading = true;
+  bool _searchOpen = false;
+  String _searchQuery = '';
   String? _error;
   Timer? _refreshTimer;
   RealtimeChannel? _listChannel;
@@ -62,7 +72,15 @@ class _ChatPageState extends State<ChatPage> {
       final parsed = List<Map<String, dynamic>>.from(rows as List);
       final requestRows = await widget.client.rpc('list_direct_requests');
       _requests = List<Map<String, dynamic>>.from(requestRows as List);
-      await ChatStore.forUser(widget.client.auth.currentUser!.id).cacheConversations(parsed);
+      final store = ChatStore.forUser(widget.client.auth.currentUser!.id);
+      await store.cacheConversations(parsed);
+      final cached = await store.conversations();
+      final local = {for (final row in cached) row['id'].toString(): row};
+      for (final row in parsed) {
+        final saved = local[row['conversation_id'].toString()];
+        row['unread'] = saved?['unread'] ?? 0;
+        row['muted'] = saved?['muted'] ?? 0;
+      }
       if (!mounted) return;
       setState(() {
         _conversations = parsed;
@@ -142,7 +160,10 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Chat'), actions: [IconButton(tooltip: 'Permintaan pesan', icon: Badge(label: Text('${_requests.length}'), isLabelVisible: _requests.isNotEmpty, child: const Icon(Icons.mail_outline)), onPressed: _showRequests)]),
+        appBar: AppBar(title: const Text('Chat'), actions: [
+          IconButton(tooltip: _searchOpen ? 'Tutup pencarian' : 'Cari chat', icon: Icon(_searchOpen ? Icons.close : Icons.search), onPressed: () => setState(() { _searchOpen = !_searchOpen; _searchQuery = ''; })),
+          IconButton(tooltip: 'Permintaan pesan', icon: Badge(label: Text('${_requests.length}'), isLabelVisible: _requests.isNotEmpty, child: const Icon(Icons.mail_outline)), onPressed: _showRequests),
+        ]),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : RefreshIndicator(
@@ -157,6 +178,7 @@ class _ChatPageState extends State<ChatPage> {
                             Center(child: Text('Belum ada percakapan. Ketuk + untuk mencari username.')),
                           ])
                         : ListView(children: [
+                            if (_searchOpen) Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: TextField(autofocus: true, decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: 'Cari nama atau pesan', filled: true, border: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none)), onChanged: (value) => setState(() => _searchQuery = value.trim().toLowerCase()))),
                             if (_requests.isNotEmpty) ...[
                               const Padding(padding: EdgeInsets.all(16), child: Text('Permintaan pesan', style: TextStyle(fontWeight: FontWeight.bold))),
                               ..._requests.map((r) => ListTile(
@@ -169,11 +191,16 @@ class _ChatPageState extends State<ChatPage> {
                                 ]),
                               )),
                             ],
-                            ..._conversations.map((row) {
+                            ..._conversations.where((row) {
+                              if (_searchQuery.isEmpty) return true;
+                              return [row['partner_display_name'], row['partner_username'], row['last_body'], row['last_attachment_name']]
+                                  .any((value) => (value ?? '').toString().toLowerCase().contains(_searchQuery));
+                            }).map((row) {
                               final path = row['partner_avatar_path'] as String?;
                               final last = (row['last_body'] ?? '').toString();
                               final attachment = (row['last_attachment_name'] ?? '').toString();
                               final preview = last.isNotEmpty ? last : (attachment.isNotEmpty ? 'Lampiran: $attachment' : 'Mulai percakapan');
+                              final unread = row['unread'] == 1 || row['unread'] == true;
                               return ListTile(
                                 leading: CircleAvatar(
                                   backgroundColor: _chatGold.withValues(alpha: .2),
@@ -182,7 +209,12 @@ class _ChatPageState extends State<ChatPage> {
                                 ),
                                 title: Text((row['partner_display_name'] ?? row['partner_username'] ?? 'Pengguna').toString()),
                                 subtitle: Text('@${row['partner_username'] ?? ''} · $preview', maxLines: 1, overflow: TextOverflow.ellipsis),
-                                trailing: PopupMenuButton<String>(
+                                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                                    Text(ChatTime.clock(row['last_message_at']), style: Theme.of(context).textTheme.labelSmall),
+                                    if (unread) Badge(label: const Text('1'), backgroundColor: _chatGold, textColor: Colors.black),
+                                  ]),
+                                  PopupMenuButton<String>(
                                   onSelected: (v) async {
                                     final store = ChatStore.forUser(widget.client.auth.currentUser!.id);
                                     if (v == 'mute') await store.setMuted(row['conversation_id'].toString(), (row['muted'] ?? 0) != 1);
@@ -193,7 +225,8 @@ class _ChatPageState extends State<ChatPage> {
                                     PopupMenuItem(value: 'mute', child: Text((row['muted'] ?? 0) == 1 ? 'Aktifkan notifikasi' : 'Bisukan')),
                                     PopupMenuItem(value: 'unread', child: Text((row['unread'] ?? 0) == 1 ? 'Tandai sudah dibaca' : 'Tandai belum dibaca')),
                                   ],
-                                ),
+                                  ),
+                                ]),
                                 onTap: () => _openConversation({
                                   'id': row['partner_id'], 'username': row['partner_username'],
                                   'display_name': row['partner_display_name'], 'avatar_path': row['partner_avatar_path'],
@@ -326,22 +359,27 @@ class _DirectChatPageState extends State<DirectChatPage> {
   List<Map<String, dynamic>> _messages = [];
   Map<String, Map<String, int>> _reactionCounts = {};
   Set<String> _myReactions = {};
-  PlatformFile? _attachment;
+  _SelectedChatAttachment? _attachment;
   int? _attachmentSize;
   bool _loading = true;
   bool _sending = false;
   bool _syncing = false;
+  bool _loadingOlder = false;
+  bool _hasMoreLocal = true;
+  int _visibleMessageCount = 50;
   String _requestStatus = 'accepted';
   bool _incomingRequest = false;
   String? _replyId;
   String? _replyExcerpt;
   String _searchQuery = '';
+  bool _searchOpen = false;
   Timer? _poll;
   RealtimeChannel? _channel;
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     _loadMessages();
     _loadConversationState();
     _channel = widget.client.channel('direct-chat-${widget.conversationId}')
@@ -372,6 +410,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
     _poll?.cancel();
     if (_channel != null) widget.client.removeChannel(_channel!);
     _text.dispose();
+    _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
   }
@@ -444,35 +483,72 @@ class _DirectChatPageState extends State<DirectChatPage> {
           // Keep retrying on the next sync; never discard the local copy.
         }
       }
-      final localRows = await ChatStore.forUser(widget.client.auth.currentUser!.id).messages(widget.conversationId);
+      final localRows = await ChatStore.forUser(widget.client.auth.currentUser!.id).messagesPage(widget.conversationId, limit: _visibleMessageCount);
       if (!mounted) return;
-      setState(() { _messages = localRows; _reactionCounts = counts; _myReactions = mine; _loading = false; });
+      setState(() { _messages = localRows; _hasMoreLocal = localRows.length >= _visibleMessageCount; _reactionCounts = counts; _myReactions = mine; _loading = false; });
     } catch (_) {
-      final cached = await ChatStore.forUser(widget.client.auth.currentUser!.id).messages(widget.conversationId);
-      if (mounted) setState(() { _messages = cached; _loading = false; });
+      final cached = await ChatStore.forUser(widget.client.auth.currentUser!.id).messagesPage(widget.conversationId, limit: _visibleMessageCount);
+      if (mounted) setState(() { _messages = cached; _hasMoreLocal = cached.length >= _visibleMessageCount; _loading = false; });
     } finally {
       _syncing = false;
     }
   }
 
+  void _onScroll() {
+    if (!_scroll.hasClients || _messages.isEmpty || !_hasMoreLocal || _loadingOlder) return;
+    final position = _scroll.position;
+    if (position.pixels >= position.maxScrollExtent - 100) _loadOlder();
+  }
+
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasMoreLocal || _messages.isEmpty) return;
+    setState(() => _loadingOlder = true);
+    try {
+      final older = await ChatStore.forUser(widget.client.auth.currentUser!.id).messagesPage(
+        widget.conversationId,
+        offset: _messages.length,
+        limit: 50,
+      );
+      if (!mounted) return;
+      setState(() {
+        _messages.addAll(older);
+        _visibleMessageCount += older.length;
+        _hasMoreLocal = older.length == 50;
+        _loadingOlder = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingOlder = false);
+    }
+  }
+
   Future<void> _pickFile() async {
     try {
-      final files = await FilePicker.pickFiles(type: FileType.any);
-      if (!mounted || files.isEmpty) return;
-      final file = files.first;
-      final size = await file.length();
-      if (!mounted) return;
-      if (size == null) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran file tidak dapat dibaca.')));
-        return;
-      }
+      final result = await FilePicker.platform.pickFiles(type: FileType.any);
+      if (!mounted || result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      final size = file.size;
       if (size > 10 * 1024 * 1024) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran lampiran maksimal 10 MB.')));
         return;
       }
-      setState(() { _attachment = file; _attachmentSize = size; });
+      setState(() { _attachment = _SelectedChatAttachment(name: file.name, readBytes: file.readAsBytes); _attachmentSize = size; });
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pemilih file tidak dapat dibuka.')));
+    }
+  }
+
+  Future<void> _takePhoto() async {
+    try {
+      final photo = await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 1080, maxHeight: 1080, imageQuality: 78);
+      if (photo == null || !mounted) return;
+      final size = await photo.length();
+      if (size > 10 * 1024 * 1024) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran foto maksimal 10 MB.')));
+        return;
+      }
+      setState(() { _attachment = _SelectedChatAttachment(name: p.basename(photo.path), readBytes: photo.readAsBytes); _attachmentSize = size; });
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kamera tidak dapat dibuka. Periksa izin kamera.')));
     }
   }
 
@@ -505,7 +581,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
     try {
       String? mime;
       if (file != null) {
-        var bytes = await file.readAsBytes();
+        var bytes = await file.readBytes();
         if (bytes.length > 10 * 1024 * 1024) throw const FormatException('Ukuran lampiran maksimal 10 MB.');
         var safeName = file.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
         attachmentName = safeName;
@@ -644,9 +720,62 @@ class _DirectChatPageState extends State<DirectChatPage> {
   }
 
   String _clock(dynamic value) {
-    final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
-    if (date == null) return '';
-    return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+    return ChatTime.clock(value);
+  }
+
+  Future<void> _openImage(Map<String, dynamic> message) async {
+    try {
+      final localPath = message['attachment_local_path']?.toString();
+      final Widget image;
+      if (localPath != null && await File(localPath).exists()) {
+        image = Image.file(File(localPath), fit: BoxFit.contain);
+      } else {
+        final path = message['attachment_path']?.toString();
+        if (path == null) return;
+        final url = await widget.client.storage.from('chat-attachments').createSignedUrl(path, 90);
+        image = Image.network(url, fit: BoxFit.contain);
+      }
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white, title: Text((message['attachment_name'] ?? 'Foto').toString())),
+        body: Center(child: InteractiveViewer(minScale: 0.5, maxScale: 5, child: image)),
+      )));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Foto tidak dapat dibuka.')));
+    }
+  }
+
+  Widget _dateSeparator(dynamic timestamp) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Center(child: DecoratedBox(
+          decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(14)),
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5), child: Text(ChatTime.dayLabel(timestamp), style: Theme.of(context).textTheme.labelSmall)),
+        )),
+      );
+
+  Widget _imageThumbnail(Map<String, dynamic> message) {
+    final localPath = message['attachment_local_path']?.toString();
+    if (localPath != null) {
+      return GestureDetector(
+        onTap: () => _openImage(message),
+        child: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.file(
+          File(localPath), width: 220, height: 180, fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined, size: 42),
+        )),
+      );
+    }
+    final path = message['attachment_path']?.toString();
+    if (path == null) return const SizedBox.shrink();
+    return FutureBuilder<String>(
+      future: widget.client.storage.from('chat-attachments').createSignedUrl(path, 90),
+      builder: (context, snapshot) => snapshot.hasData
+          ? GestureDetector(onTap: () => _openImage(message), child: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.network(
+              snapshot.data!, width: 220, height: 180, fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined, size: 42),
+            )))
+          : const SizedBox(width: 220, height: 70, child: Center(child: CircularProgressIndicator())),
+    );
   }
 
   Widget _message(Map<String, dynamic> message) {
@@ -668,17 +797,9 @@ class _DirectChatPageState extends State<DirectChatPage> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (path != null) ...[
             if (mime.startsWith('image/') && message['attachment_local_path'] != null)
-              ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.file(File(message['attachment_local_path']), width: 220, height: 180, fit: BoxFit.cover))
+              _imageThumbnail(message)
             else if (mime.startsWith('image/'))
-              FutureBuilder<String>(
-                future: widget.client.storage.from('chat-attachments').createSignedUrl(path, 90),
-                builder: (context, snapshot) => snapshot.hasData
-                    ? ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.network(
-                        snapshot.data!, width: 220, height: 180, fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined, size: 42),
-                      ))
-                    : const SizedBox(width: 220, height: 70, child: Center(child: CircularProgressIndicator())),
-              )
+              _imageThumbnail(message)
             else
               Row(children: [const Icon(Icons.insert_drive_file_outlined), const SizedBox(width: 8), Expanded(child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis))]),
             TextButton.icon(
@@ -692,7 +813,10 @@ class _DirectChatPageState extends State<DirectChatPage> {
           if (message['edited_at'] != null) const Text('Diedit', style: TextStyle(fontSize: 10)),
           if (message['deleted_at'] == null && own) Wrap(spacing: 0, children: [IconButton(visualDensity: VisualDensity.compact, tooltip: 'Balas', onPressed: () => setState(() { _replyId = message['id'].toString(); _replyExcerpt = body; }), icon: const Icon(Icons.reply, size: 18)), IconButton(visualDensity: VisualDensity.compact, tooltip: 'Edit', onPressed: body.isEmpty ? null : () => _editMessage(message), icon: const Icon(Icons.edit, size: 17)), IconButton(visualDensity: VisualDensity.compact, tooltip: 'Hapus', onPressed: () => _deleteMessage(message), icon: const Icon(Icons.delete_outline, size: 17))]),
           if (message['deleted_at'] == null) Wrap(children: ['👍','❤️','😂'].map((emoji) { final key='${message['id']}|$emoji'; final count=_reactionCounts[message['id']?.toString()]?[emoji] ?? 0; return InkWell(onTap: () => _toggleReaction(message, emoji), child: Padding(padding: const EdgeInsets.all(4), child: Text('$emoji${count > 0 ? ' $count' : ''}', style: TextStyle(fontWeight: _myReactions.contains(key) ? FontWeight.bold : FontWeight.normal, color: _myReactions.contains(key) ? _chatGold : null)))); }).toList()),
-          Align(alignment: Alignment.centerRight, child: Text(_clock(message['created_at']), style: Theme.of(context).textTheme.labelSmall)),
+          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            if (message['edited_at'] != null) const Text('Diedit · ', style: TextStyle(fontSize: 10)),
+            Text(_clock(message['created_at']), style: Theme.of(context).textTheme.labelSmall),
+          ]),
         ]),
       ),
     );
@@ -716,7 +840,9 @@ class _DirectChatPageState extends State<DirectChatPage> {
             Text('@${widget.partner['username'] ?? ''}', style: Theme.of(context).textTheme.labelSmall),
           ])),
         ]),
-        actions: [PopupMenuButton<String>(
+        actions: [
+          IconButton(tooltip: _searchOpen ? 'Tutup pencarian' : 'Cari pesan', icon: Icon(_searchOpen ? Icons.close : Icons.search), onPressed: () => setState(() { _searchOpen = !_searchOpen; _searchQuery = ''; })),
+          PopupMenuButton<String>(
           onSelected: _moderateUser,
           itemBuilder: (_) => const [
             PopupMenuItem(value: 'report', child: Text('Laporkan pengguna')),
@@ -725,7 +851,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
         )],
       ),
       body: Column(children: [
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Cari dalam percakapan'), onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()))),
+        if (_searchOpen) Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: TextField(autofocus: true, decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: 'Cari dalam percakapan', filled: true, border: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none)), onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()))),
         if (_requestStatus == 'pending' && _incomingRequest) Padding(padding: const EdgeInsets.all(8), child: Row(children: [const Expanded(child: Text('Permintaan pesan menunggu persetujuan')), TextButton(onPressed: () => _respondToRequest(false), child: const Text('Tolak')), FilledButton(onPressed: () => _respondToRequest(true), child: const Text('Terima'))])),
         if (_requestStatus == 'pending' && !_incomingRequest) const Padding(padding: EdgeInsets.all(8), child: Text('Pesan awal terkirim; menunggu persetujuan.')),
         if (_requestStatus == 'rejected') const Padding(padding: EdgeInsets.all(8), child: Text('Permintaan pesan ditolak.')),
@@ -739,7 +865,12 @@ class _DirectChatPageState extends State<DirectChatPage> {
                       reverse: true,
                       padding: const EdgeInsets.symmetric(vertical: 10),
                       itemCount: _messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? '').toString().toLowerCase().contains(_searchQuery)).length,
-                      itemBuilder: (_, index) => _message(_messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList()[index]),
+                      itemBuilder: (_, index) {
+                        final filtered = _messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList();
+                        final message = filtered[index];
+                        final beginsDay = index == 0 || !ChatTime.sameLocalDay(filtered[index - 1]['created_at'], message['created_at']);
+                        return Column(children: [if (beginsDay) _dateSeparator(message['created_at']), _message(message)]);
+                      },
                     ),
         ),
         if (_attachment != null)
@@ -756,12 +887,20 @@ class _DirectChatPageState extends State<DirectChatPage> {
             padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
             child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
               IconButton(onPressed: _sending || _requestStatus != 'accepted' ? null : _pickFile, tooltip: 'Lampirkan file', icon: const Icon(Icons.attach_file)),
+              IconButton(onPressed: _sending || _requestStatus != 'accepted' ? null : _takePhoto, tooltip: 'Ambil foto', icon: const Icon(Icons.camera_alt_outlined)),
               Expanded(child: TextField(
                 controller: _text,
                 minLines: 1,
                 maxLines: 5,
                 maxLength: 10000,
-                decoration: InputDecoration(hintText: _requestStatus == 'pending' ? 'Menunggu persetujuan' : 'Tulis pesan', counterText: '', contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
+                decoration: InputDecoration(
+                  hintText: _requestStatus == 'pending' ? 'Menunggu persetujuan' : 'Tulis pesan',
+                  counterText: '', filled: true, fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: const BorderSide(color: _chatGold)),
+                ),
               )),
               const SizedBox(width: 6),
               IconButton.filled(
