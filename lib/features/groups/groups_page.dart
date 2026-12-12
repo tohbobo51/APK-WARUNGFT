@@ -151,6 +151,7 @@ class _GroupRoomState extends State<_GroupRoom> {
   String get _id => widget.group['id'].toString();
   bool get _admin => widget.globalAdmin || const ['owner', 'admin', 'moderator'].contains(widget.group['_member_role']);
   bool get _owner => widget.globalAdmin || widget.group['_member_role'] == 'owner';
+  bool get _canManageBot => const ['owner', 'admin'].contains(widget.group['_member_role']);
 
   @override
   void initState() { super.initState(); _load(); }
@@ -159,7 +160,7 @@ class _GroupRoomState extends State<_GroupRoom> {
 
   Future<void> _load() async {
     try {
-      final msgRows = await widget.client.from('group_messages').select('id,group_id,sender_id,body,attachment_name,created_at').eq('group_id', _id).order('created_at', ascending: false).limit(100);
+      final msgRows = await widget.client.from('group_messages').select('id,group_id,sender_id,message_kind,body,attachment_name,created_at').eq('group_id', _id).order('created_at', ascending: false).limit(100);
       final memberRows = await widget.client.rpc('list_group_roster', params: {'p_group': _id});
       final pinRows = await widget.client.from('group_pins').select('message_id').eq('group_id', _id);
       if (!mounted) return;
@@ -211,6 +212,49 @@ class _GroupRoomState extends State<_GroupRoom> {
     catch (e) { _toast('Gagal menyimpan kontrol: $e'); }
   }
 
+  Future<void> _botSettings() async {
+    if (!_canManageBot) { _toast('Hanya owner/admin grup yang dapat mengatur bot.'); return; }
+    try {
+      final result = await widget.client.rpc('get_group_bot_settings', params: {'p_group': _id});
+      final rows = List<Map<String, dynamic>>.from(result as List);
+      if (rows.isEmpty || !mounted) return;
+      final settings = rows.first;
+      var enabled = settings['bot_enabled'] == true;
+      var welcome = settings['welcome_enabled'] == true;
+      var rules = settings['rules_enabled'] == true;
+      var links = settings['link_filter_enabled'] == true;
+      var spam = settings['spam_filter_enabled'] == true;
+      final rulesText = TextEditingController(text: settings['rules_text']?.toString() ?? 'Aturan grup belum ditetapkan.');
+      final windowSeconds = int.tryParse(settings['spam_window_seconds']?.toString() ?? '') ?? 30;
+      final repeatLimit = int.tryParse(settings['spam_repeat_limit']?.toString() ?? '') ?? 2;
+      final values = await showDialog<Map<String, dynamic>>(context: context, builder: (context) => StatefulBuilder(builder: (context, setDialog) => AlertDialog(
+        title: const Text('Bot admin grup'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          SwitchListTile(title: const Text('Aktifkan bot'), subtitle: const Text('Bot berjalan di server. Secara default fitur bot nonaktif.'), value: enabled, onChanged: (v) => setDialog(() => enabled = v)),
+          SwitchListTile(title: const Text('Sambutan anggota baru'), value: welcome, onChanged: (v) => setDialog(() => welcome = v)),
+          SwitchListTile(title: const Text('Perintah /aturan'), value: rules, onChanged: (v) => setDialog(() => rules = v)),
+          TextField(controller: rulesText, maxLength: 2000, maxLines: 4, decoration: const InputDecoration(labelText: 'Teks aturan grup')),
+          SwitchListTile(title: const Text('Filter tautan'), subtitle: const Text('Menolak tautan http/https dan www dari anggota biasa.'), value: links, onChanged: (v) => setDialog(() => links = v)),
+          SwitchListTile(title: const Text('Filter spam'), subtitle: const Text('Menolak pengulangan cepat dan lebih dari 8 pesan dalam 10 detik.'), value: spam, onChanged: (v) => setDialog(() => spam = v)),
+          Text('Spam berulang: batas ${repeatLimit}x dalam ${windowSeconds} detik', style: Theme.of(context).textTheme.bodySmall),
+        ])),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(context, {
+          'enabled': enabled, 'welcome': welcome, 'rules': rules, 'links': links, 'spam': spam,
+          'rulesText': rulesText.text.trim(), 'windowSeconds': windowSeconds, 'repeatLimit': repeatLimit,
+        }), child: const Text('Simpan'))],
+      )));
+      rulesText.dispose();
+      if (values == null) return;
+      await widget.client.rpc('update_group_bot_settings', params: {
+        'p_group': _id, 'p_bot_enabled': values['enabled'], 'p_welcome_enabled': values['welcome'],
+        'p_rules_enabled': values['rules'], 'p_link_filter_enabled': values['links'],
+        'p_spam_filter_enabled': values['spam'], 'p_rules_text': values['rulesText'],
+        'p_spam_window_seconds': values['windowSeconds'], 'p_spam_repeat_limit': values['repeatLimit'],
+      });
+      _toast('Pengaturan bot disimpan.');
+    } catch (e) { _toast('Pengaturan bot gagal dimuat/disimpan: $e'); }
+  }
+
   Future<void> _scheduleLock() async {
     final when = await showDatePicker(context: context, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 365)), initialDate: DateTime.now().add(const Duration(days: 1)));
     if (when == null) return;
@@ -245,7 +289,7 @@ class _GroupRoomState extends State<_GroupRoom> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.group['name']?.toString() ?? 'Grup'), actions: [if (_admin) PopupMenuButton<String>(onSelected: (v) async { try { if (v == 'invite') await _invite(); if (v == 'edit') await _edit(); if (v == 'controls') await _controls(); if (v == 'schedule') await _scheduleLock(); if (v == 'archive') await _archive(); } catch (e) { _toast('Aksi gagal: $e'); } }, itemBuilder: (_) => [const PopupMenuItem(value: 'invite', child: Text('Buat undangan')), const PopupMenuItem(value: 'edit', child: Text('Identitas/visibilitas')), const PopupMenuItem(value: 'controls', child: Text('Kontrol chat')), const PopupMenuItem(value: 'schedule', child: Text('Jadwalkan kunci')), if (_owner) const PopupMenuItem(value: 'archive', child: Text('Arsipkan grup'))])]),
+    appBar: AppBar(title: Text(widget.group['name']?.toString() ?? 'Grup'), actions: [if (_admin) PopupMenuButton<String>(onSelected: (v) async { try { if (v == 'invite') await _invite(); if (v == 'edit') await _edit(); if (v == 'controls') await _controls(); if (v == 'schedule') await _scheduleLock(); if (v == 'archive') await _archive(); if (v == 'bot') await _botSettings(); } catch (e) { _toast('Aksi gagal: $e'); } }, itemBuilder: (_) => [const PopupMenuItem(value: 'invite', child: Text('Buat undangan')), const PopupMenuItem(value: 'edit', child: Text('Identitas/visibilitas')), const PopupMenuItem(value: 'controls', child: Text('Kontrol chat')), if (_canManageBot) const PopupMenuItem(value: 'bot', child: Text('Bot admin grup')), const PopupMenuItem(value: 'schedule', child: Text('Jadwalkan kunci')), if (_owner) const PopupMenuItem(value: 'archive', child: Text('Arsipkan grup'))])]),
     body: Column(children: [
       if (_loadError != null) MaterialBanner(content: Text('Sebagian data grup tidak dapat dibaca: $_loadError'), actions: [TextButton(onPressed: _load, child: const Text('Coba lagi'))]),
       _identity(),
@@ -258,7 +302,12 @@ class _GroupRoomState extends State<_GroupRoom> {
 
   Widget _identity() => Container(width: double.infinity, color: Theme.of(context).colorScheme.surfaceContainerLow, padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${widget.group['visibility'] ?? 'private'} • ${_members.length} anggota terlihat', style: const TextStyle(fontWeight: FontWeight.w600)), if ((widget.group['description'] ?? '').toString().isNotEmpty) Text(widget.group['description'].toString()), if (widget.group['chat_locked'] == true) const Text('Chat terkunci'), if (widget.group['announcement_only'] == true) const Text('Mode pengumuman'), if ((widget.group['slow_mode_seconds'] ?? 0) != 0) Text('Slow mode ${widget.group['slow_mode_seconds']} detik')]));
 
-  Widget _messageTile(Map<String, dynamic> m) => Card(child: ListTile(title: Text(m['body']?.toString() ?? (m['attachment_name'] ?? 'Lampiran')), subtitle: Text('${m['sender_id'].toString().substring(0, 8)} • ${m['created_at']}'), trailing: _admin ? IconButton(tooltip: _pins.contains(m['id'].toString()) ? 'Lepas pin' : 'Pin pesan', icon: Icon(_pins.contains(m['id'].toString()) ? Icons.push_pin : Icons.push_pin_outlined), onPressed: () => _togglePin(m)) : null));
+  Widget _messageTile(Map<String, dynamic> m) {
+    final isBot = m['message_kind'] == 'bot';
+    final sender = isBot ? 'Bot WarungFT' : (m['sender_id']?.toString() ?? 'Pengguna');
+    final senderLabel = isBot ? sender : sender.substring(0, sender.length > 8 ? 8 : sender.length);
+    return Card(child: ListTile(title: Text(m['body']?.toString() ?? (m['attachment_name'] ?? 'Lampiran')), subtitle: Text('$senderLabel • ${m['created_at']}'), trailing: !isBot && _admin ? IconButton(tooltip: _pins.contains(m['id'].toString()) ? 'Lepas pin' : 'Pin pesan', icon: Icon(_pins.contains(m['id'].toString()) ? Icons.push_pin : Icons.push_pin_outlined), onPressed: () => _togglePin(m)) : null));
+  }
 
   Future<void> _showMembers() async {
     await showModalBottomSheet<void>(context: context, isScrollControlled: true, showDragHandle: true, builder: (context) => SafeArea(child: SizedBox(height: 420, child: _members.isEmpty ? const Center(child: Text('Belum ada anggota.')) : ListView(children: [const ListTile(title: Text('Anggota grup')),..._members.map((m) => ListTile(leading: const Icon(Icons.person_outline), title: Text((m['display_name'] ?? m['username'] ?? m['user_id']).toString()), subtitle: Text('@${m['username'] ?? ''} • ${m['member_role'] ?? 'member'}'), onTap: _admin ? () => _memberActions(m) : null))]))));
