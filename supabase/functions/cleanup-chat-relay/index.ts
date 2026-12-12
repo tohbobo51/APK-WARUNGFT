@@ -62,9 +62,29 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "Unable to read attachment cleanup queue", deleted, files }, { status: 500 });
   }
 
-  // Group rows are removed only after their objects are removed. Group file sending is
-  // disabled until a group-specific Storage policy is deployed; text retention is active.
+  // Remove files queued when an owner deletes a group. A queue row is acknowledged only
+  // after Storage confirms removal, so later cleanup runs can safely retry failures.
+  let deletedGroupFiles = 0;
   let groupDeleted = 0;
+  const { data: groupQueue, error: groupQueueError } = await supabase
+    .from("group_storage_deletion_queue")
+    .select("attachment_path")
+    .order("queued_at", { ascending: true })
+    .limit(batchSize);
+  if (!groupQueueError && groupQueue?.length) {
+    const paths = [...new Set(groupQueue.map((row) => row.attachment_path).filter((path): path is string => typeof path === "string"))];
+    if (paths.length) {
+      const { error: storageError } = await supabase.storage.from("group-attachments").remove(paths);
+      if (storageError) return Response.json({ error: "Deleted-group attachment cleanup failed", deleted, files, groupDeleted }, { status: 502 });
+      const { error: queueDeleteError } = await supabase.from("group_storage_deletion_queue").delete().in("attachment_path", paths);
+      if (queueDeleteError) return Response.json({ error: "Deleted-group cleanup queue could not be acknowledged", deleted, files }, { status: 500 });
+      deletedGroupFiles = paths.length;
+    }
+  } else if (groupQueueError && groupQueueError.code !== "42P01" && groupQueueError.code !== "PGRST205") {
+    return Response.json({ error: "Unable to read deleted-group cleanup queue", deleted, files }, { status: 500 });
+  }
+
+  // Expired group messages are removed only after their private objects are removed.
   const { data: settings, error: settingsError } = await supabase
     .from("group_app_settings")
     .select("message_retention_days")
@@ -93,5 +113,5 @@ Deno.serve(async (request: Request) => {
   } else if (settingsError && settingsError.code !== "42P01" && settingsError.code !== "PGRST205") {
     return Response.json({ error: "Unable to read group retention settings", deleted, files }, { status: 500 });
   }
-  return Response.json({ deleted, files, queuedFiles, groupDeleted, batches_capped: deleted === batchSize * maxBatches || groupDeleted === batchSize * maxBatches });
+  return Response.json({ deleted, files, queuedFiles, deletedGroupFiles, groupDeleted, batches_capped: deleted === batchSize * maxBatches || groupDeleted === batchSize * maxBatches });
 });

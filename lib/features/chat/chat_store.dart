@@ -14,7 +14,7 @@ class ChatStore {
     final dir = await getApplicationSupportDirectory();
     _database = await openDatabase(
       p.join(dir.path, 'warungft_chat_$userId.db'),
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''CREATE TABLE conversations (
           id TEXT PRIMARY KEY, partner_id TEXT NOT NULL, partner_username TEXT,
@@ -30,7 +30,9 @@ class ChatStore {
         await db.execute('CREATE INDEX messages_conversation_idx ON messages(conversation_id, created_at)');
         await db.execute('''CREATE TABLE cached_group_messages (
           id TEXT PRIMARY KEY, group_id TEXT NOT NULL, sender_id TEXT,
-          body TEXT, attachment_name TEXT, created_at TEXT NOT NULL)''');
+          message_kind TEXT NOT NULL DEFAULT 'user', body TEXT,
+          attachment_path TEXT, attachment_name TEXT, attachment_mime TEXT,
+          attachment_size INTEGER, created_at TEXT NOT NULL)''');
         await db.execute('CREATE INDEX cached_group_messages_idx ON cached_group_messages(group_id, created_at DESC, id DESC)');
         await db.execute('CREATE TABLE group_read_state (group_id TEXT PRIMARY KEY, last_read_at TEXT NOT NULL)');
       },
@@ -50,6 +52,12 @@ class ChatStore {
             body TEXT, attachment_name TEXT, created_at TEXT NOT NULL)''');
           await db.execute('CREATE INDEX cached_group_messages_idx ON cached_group_messages(group_id, created_at DESC, id DESC)');
           await db.execute('CREATE TABLE group_read_state (group_id TEXT PRIMARY KEY, last_read_at TEXT NOT NULL)');
+        }
+        if (oldVersion < 5) {
+          await db.execute("ALTER TABLE cached_group_messages ADD COLUMN message_kind TEXT NOT NULL DEFAULT 'user'");
+          await db.execute('ALTER TABLE cached_group_messages ADD COLUMN attachment_path TEXT');
+          await db.execute('ALTER TABLE cached_group_messages ADD COLUMN attachment_mime TEXT');
+          await db.execute('ALTER TABLE cached_group_messages ADD COLUMN attachment_size INTEGER');
         }
       },
     );
@@ -135,8 +143,12 @@ class ChatStore {
         'id': row['id'].toString(),
         'group_id': row['group_id'].toString(),
         'sender_id': row['sender_id']?.toString(),
+        'message_kind': row['message_kind'] ?? 'user',
         'body': row['body'],
+        'attachment_path': row['attachment_path'],
         'attachment_name': row['attachment_name'],
+        'attachment_mime': row['attachment_mime'],
+        'attachment_size': row['attachment_size'],
         'created_at': row['created_at'].toString(),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
