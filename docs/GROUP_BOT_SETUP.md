@@ -4,9 +4,10 @@ Bot grup berjalan di Supabase/PostgreSQL, bukan di aplikasi Android. Semua fitur
 
 ## Penerapan
 
-1. Terapkan migration `202612130007_group_admin_bot.sql` setelah migration grup dan lampiran (`202612130003_group_chat_platform.sql` dan `202612130006_group_attachments.sql`).
-2. Buat rilis APK terbaru agar menu **Bot admin grup** tersedia bagi owner/admin grup.
-3. Buka grup sebagai owner/admin, pilih menu **Bot admin grup**, lalu aktifkan bot dan fitur yang diperlukan.
+1. Untuk project baru, terapkan migration grup `202612130003_group_chat_platform.sql`, lampiran `202612130006_group_attachments.sql`, bot `202612130007_group_admin_bot.sql`, lalu koreksi policy Storage `202612130008_group_attachment_policy_fix.sql`.
+2. Sebelum deploy pada project lama, periksa tabel, kolom, fungsi, policy, dan migration history. History dapat tertinggal jika SQL pernah dijalankan manual; jangan jalankan ulang migration dasar yang membuat tabel/constraint tanpa `IF NOT EXISTS` hanya karena versinya tidak tercatat. Terapkan hanya perubahan yang memang belum ada.
+3. Buat rilis APK terbaru agar menu **Bot admin grup** tersedia bagi owner/admin grup.
+4. Buka grup sebagai owner/admin, pilih menu **Bot admin grup**, lalu aktifkan bot dan fitur yang diperlukan.
 
 Menu bot hanya ditampilkan untuk anggota dengan peran `owner` atau `admin`. Moderator dapat menggunakan alat moderasi grup lain yang sudah ada, tetapi tidak dapat mengubah konfigurasi bot.
 
