@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as img;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'features/app_gate/app_gate.dart';
 import 'features/chat/chat_page.dart';
 import 'features/notifications/push_service.dart';
 import 'features/groups/groups_page.dart';
@@ -103,7 +104,8 @@ class AuthGate extends StatelessWidget {
           if (row == null || row['username'] == null || (row['username'] as String).isEmpty) {
             return ProfileSetup(toggleTheme: toggleTheme, isDark: isDark);
           }
-          return HomeShell(profile: row, toggleTheme: toggleTheme, isDark: isDark);
+          return AppGate(client: supabase, role: (row['role'] ?? 'user').toString(),
+            child: HomeShell(profile: row, toggleTheme: toggleTheme, isDark: isDark));
         },
       );
     },
