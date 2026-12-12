@@ -8,6 +8,7 @@ import 'package:image/image.dart' as img;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'features/chat/chat_page.dart';
+import 'features/notifications/push_service.dart';
 import 'features/groups/groups_page.dart';
 import 'features/admin/admin_page.dart';
 import 'features/profile/profile_settings_page.dart';
@@ -27,6 +28,10 @@ Future<void> main() async {
     return;
   }
   await Supabase.initialize(url: url, anonKey: key);
+  await PushService.init();
+  supabase.auth.onAuthStateChange.listen((state) {
+    if (state.event == AuthChangeEvent.signedOut) PushService.stop();
+  });
   runApp(const ProviderScope(child: ArenaChatApp()));
 }
 
@@ -54,6 +59,7 @@ class _ArenaChatAppState extends State<ArenaChatApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Chat WarungFT',
+    scaffoldMessengerKey: pushMessengerKey,
     debugShowCheckedModeBanner: false,
     themeMode: mode,
     theme: _theme(Brightness.light),
@@ -232,7 +238,7 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int selected=0;
   late Map<String,dynamic> currentProfile;
-  @override void initState() { super.initState(); currentProfile=Map<String,dynamic>.from(widget.profile); }
+  @override void initState() { super.initState(); currentProfile=Map<String,dynamic>.from(widget.profile); PushService.start(supabase); }
   @override void didUpdateWidget(covariant HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.profile != widget.profile) currentProfile=Map<String,dynamic>.from(widget.profile);
@@ -288,8 +294,8 @@ class ProfilePage extends StatelessWidget {
       const SizedBox(height:10),ListTile(leading:const Icon(Icons.manage_accounts_outlined),title:const Text('Pengaturan profil'),subtitle:const Text('Username, ID, bio, nama, dan foto profil'),onTap:()=>_editProfile(context)),
       ListTile(leading:Icon(role=='owner' || role=='admin' ? Icons.admin_panel_settings_outlined : Icons.campaign_outlined),title:Text(role=='owner' || role=='admin' ? 'Administrasi WarungFT' : 'Pengumuman resmi'),subtitle:Text(role=='owner' || role=='admin' ? 'Pengumuman dan pengaturan aplikasi' : 'Informasi dari WarungFT'),onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AdminPage(client:supabase,role:role)))),
       const SizedBox(height:24),ListTile(leading:Icon(isDark?Icons.light_mode:Icons.dark_mode),title:const Text('Tema terang/gelap'),trailing:Switch(value:isDark,onChanged:(_)=>toggleTheme())),
-      const Divider(),ListTile(leading:const Icon(Icons.logout),title:const Text('Keluar dari perangkat ini'),onTap:()=>supabase.auth.signOut()),
-      ListTile(leading:const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:()=>supabase.auth.signOut(scope:SignOutScope.global)),
+      const Divider(),ListTile(leading:const Icon(Icons.logout),title:const Text('Keluar dari perangkat ini'),onTap:() async { await PushService.removeFromServer(supabase); await supabase.auth.signOut(); }),
+      ListTile(leading:const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:() async { await PushService.removeFromServer(supabase, allDevices:true); await supabase.auth.signOut(scope:SignOutScope.global); }),
       ListTile(leading:const Icon(Icons.delete_forever,color:Colors.red),title:const Text('Hapus akun',style:TextStyle(color:Colors.red)),onTap:()=>_deleteAccount(context)),
       const Padding(padding:EdgeInsets.only(top:20),child:Text('Tahap 1 • Chat WarungFT',textAlign:TextAlign.center)),
     ]));
