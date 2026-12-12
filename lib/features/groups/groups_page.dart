@@ -330,7 +330,41 @@ class _GroupRoomState extends State<_GroupRoom> {
     final own = m['sender_id']?.toString() == widget.client.auth.currentUser?.id;
     final sender = _memberLabels[m['sender_id']?.toString()] ?? 'Anggota';
     final body = (m['body'] ?? '').toString();
-    return Align(alignment: own ? Alignment.centerRight : Alignment.centerLeft, child: Container(constraints: const BoxConstraints(maxWidth: 320), margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 10), padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: own ? _groupGold.withValues(alpha: .24) : Theme.of(context).colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(15)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [if (!own) Padding(padding: const EdgeInsets.only(bottom: 3), child: Text(sender, style: const TextStyle(fontWeight: FontWeight.w600, color: _groupGold))), Text(body.isNotEmpty ? body : (m['attachment_name'] ?? 'Lampiran').toString()), Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.end, children: [if (_pins.contains(m['id'].toString())) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.push_pin, size: 13)), Text(ChatTime.clock(m['created_at']), style: Theme.of(context).textTheme.labelSmall), if (_admin) IconButton(visualDensity: VisualDensity.compact, constraints: const BoxConstraints(minWidth: 28, minHeight: 24), padding: EdgeInsets.zero, tooltip: _pins.contains(m['id'].toString()) ? 'Lepas pin' : 'Pin pesan', icon: Icon(_pins.contains(m['id'].toString()) ? Icons.push_pin : Icons.push_pin_outlined, size: 16), onPressed: () => _togglePin(m))])]));
+    final pinned = _pins.contains(m['id'].toString());
+    return Align(
+      alignment: own ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 320),
+        margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: own ? _groupGold.withValues(alpha: .24) : Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(15),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (!own) Padding(
+            padding: const EdgeInsets.only(bottom: 3),
+            child: Text(sender, style: const TextStyle(fontWeight: FontWeight.w600, color: _groupGold)),
+          ),
+          Text(body.isNotEmpty ? body : (m['attachment_name'] ?? 'Lampiran').toString()),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            if (pinned) const Padding(
+              padding: EdgeInsets.only(right: 4),
+              child: Icon(Icons.push_pin, size: 13),
+            ),
+            Text(ChatTime.clock(m['created_at']), style: Theme.of(context).textTheme.labelSmall),
+            if (_admin) IconButton(
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 24),
+              padding: EdgeInsets.zero,
+              tooltip: pinned ? 'Lepas pin' : 'Pin pesan',
+              icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined, size: 16),
+              onPressed: () => _togglePin(m),
+            ),
+          ]),
+        ]),
+      ),
+    );
   }
 
   Future<void> _showMembers() async {

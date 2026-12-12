@@ -523,7 +523,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
 
   Future<void> _pickFile() async {
     try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.any);
+      final result = await FilePicker.pickFiles(type: FileType.any);
       if (!mounted || result == null || result.files.isEmpty) return;
       final file = result.files.first;
       final size = file.size;
