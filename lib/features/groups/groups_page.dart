@@ -1,4 +1,12 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Group discovery, membership and messaging backed by the group_chat_platform migration.
@@ -143,6 +151,10 @@ class _GroupRoom extends StatefulWidget {
 
 class _GroupRoomState extends State<_GroupRoom> {
   final _message = TextEditingController();
+  PlatformFile? _attachment;
+  int? _attachmentSize;
+  int _mediaLimitBytes = 20971520;
+  bool _sending = false;
   List<Map<String, dynamic>> _messages = [];
   List<Map<String, dynamic>> _members = [];
   Set<String> _pins = {};
@@ -154,13 +166,20 @@ class _GroupRoomState extends State<_GroupRoom> {
   bool get _canManageBot => const ['owner', 'admin'].contains(widget.group['_member_role']);
 
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() { super.initState(); _load(); _loadMediaLimit(); }
   @override
   void dispose() { _message.dispose(); super.dispose(); }
 
+  Future<void> _loadMediaLimit() async {
+    try {
+      final limit = await widget.client.rpc('get_group_media_limit');
+      if (mounted && limit is num) setState(() => _mediaLimitBytes = limit.toInt());
+    } catch (_) { /* Server-side send_group_message check remains authoritative. */ }
+  }
+
   Future<void> _load() async {
     try {
-      final msgRows = await widget.client.from('group_messages').select('id,group_id,sender_id,message_kind,body,attachment_name,created_at').eq('group_id', _id).order('created_at', ascending: false).limit(100);
+      final msgRows = await widget.client.from('group_messages').select('id,group_id,sender_id,message_kind,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at').eq('group_id', _id).order('created_at', ascending: false).limit(100);
       final memberRows = await widget.client.rpc('list_group_roster', params: {'p_group': _id});
       final pinRows = await widget.client.from('group_pins').select('message_id').eq('group_id', _id);
       if (!mounted) return;
@@ -170,12 +189,89 @@ class _GroupRoomState extends State<_GroupRoom> {
 
   void _toast(String s) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s))); }
 
-  Future<void> _send() async {
-    final text = _message.text.trim(); if (text.isEmpty) return;
+  Future<void> _pickAttachment() async {
     try {
-      await widget.client.rpc('send_group_message', params: {'p_group': _id, 'p_body': text, 'p_attachment_path': null, 'p_attachment_name': null, 'p_attachment_mime': null, 'p_attachment_size': null});
-      _message.clear(); await _load();
-    } catch (e) { _toast('Pesan tidak terkirim: $e'); }
+      final result = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
+      if (!mounted || result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      if (file.size > _mediaLimitBytes) {
+        _toast('Ukuran maksimal ${(_mediaLimitBytes / (1024 * 1024)).toStringAsFixed(1)} MB.');
+        return;
+      }
+      setState(() { _attachment = file; _attachmentSize = file.size; });
+    } catch (_) { _toast('Pemilih file tidak dapat dibuka.'); }
+  }
+
+  String _mimeFor(String name) {
+    switch (p.extension(name).toLowerCase()) {
+      case '.jpg': case '.jpeg': return 'image/jpeg';
+      case '.png': return 'image/png';
+      case '.webp': return 'image/webp';
+      case '.gif': return 'image/gif';
+      case '.heic': return 'image/heic';
+      case '.pdf': return 'application/pdf';
+      case '.txt': return 'text/plain';
+      case '.zip': return 'application/zip';
+      case '.docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      case '.xlsx': return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      case '.pptx': return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+      default: return 'application/octet-stream';
+    }
+  }
+
+  Future<void> _send() async {
+    final text = _message.text.trim();
+    if ((text.isEmpty && _attachment == null) || _sending) return;
+    String? uploadedPath;
+    setState(() => _sending = true);
+    try {
+      String? name, mime;
+      int? size;
+      if (_attachment != null) {
+        final file = _attachment!;
+        var bytes = file.bytes ?? (file.path == null ? null : await File(file.path!).readAsBytes());
+        if (bytes == null) throw const FormatException('File tidak dapat dibaca.');
+        if (bytes.length > _mediaLimitBytes) throw const FormatException('File melebihi batas ukuran grup.');
+        name = file.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+        mime = _mimeFor(name);
+        if (mime.startsWith('image/') && !['.gif', '.heic'].contains(p.extension(name).toLowerCase())) {
+          final decoded = img.decodeImage(bytes);
+          if (decoded != null) {
+            final resized = img.copyResize(decoded, width: decoded.width > 1080 ? 1080 : null, height: decoded.height > 1080 ? 1080 : null);
+            bytes = Uint8List.fromList(img.encodeJpg(resized, quality: 78));
+            mime = 'image/jpeg';
+            final dot = name.lastIndexOf('.');
+            name = '${dot > 0 ? name.substring(0, dot) : name}.jpg';
+          }
+        }
+        if (bytes.length > _mediaLimitBytes) throw const FormatException('Foto/file setelah diproses melebihi batas ukuran grup.');
+        size = bytes.length;
+        final uid = widget.client.auth.currentUser!.id;
+        uploadedPath = '$_id/$uid/${DateTime.now().microsecondsSinceEpoch}_$name';
+        await widget.client.storage.from('group-attachments').uploadBinary(uploadedPath, bytes, fileOptions: FileOptions(contentType: mime, upsert: false));
+      }
+      await widget.client.rpc('send_group_message', params: {'p_group': _id, 'p_body': text.isEmpty ? null : text, 'p_attachment_path': uploadedPath, 'p_attachment_name': name, 'p_attachment_mime': mime, 'p_attachment_size': size});
+      _message.clear();
+      setState(() { _attachment = null; _attachmentSize = null; });
+      await _load();
+    } catch (_) {
+      if (uploadedPath != null) { try { await widget.client.storage.from('group-attachments').remove([uploadedPath]); } catch (_) {} }
+      _toast('Pesan/lampiran tidak terkirim. Periksa keanggotaan, koneksi, dan batas file.');
+    } finally { if (mounted) setState(() => _sending = false); }
+  }
+
+  Future<void> _saveAttachment(Map<String, dynamic> message) async {
+    try {
+      final path = message['attachment_path'] as String?;
+      if (path == null) return;
+      final url = await widget.client.storage.from('group-attachments').createSignedUrl(path, 90);
+      final response = await http.get(Uri.parse(url));
+      if (response.statusCode < 200 || response.statusCode >= 300) throw Exception('Download gagal');
+      final filename = (message['attachment_name'] ?? 'lampiran').toString();
+      final dot = filename.lastIndexOf('.');
+      await FileSaver.instance.saveFile(name: dot > 0 ? filename.substring(0, dot) : filename, bytes: response.bodyBytes, fileExtension: dot > 0 ? filename.substring(dot + 1) : '', mimeType: MimeType.other, customMimeType: (message['attachment_mime'] ?? 'application/octet-stream').toString());
+      _toast('Lampiran disimpan ke perangkat.');
+    } catch (_) { _toast('Lampiran tidak dapat disimpan. Pastikan Anda masih menjadi anggota grup.'); }
   }
 
   Future<void> _invite() async {
@@ -295,7 +391,8 @@ class _GroupRoomState extends State<_GroupRoom> {
       _identity(),
       if (_admin) Wrap(alignment: WrapAlignment.start, children: [TextButton.icon(onPressed: _showMembers, icon: const Icon(Icons.people_outline), label: Text('Anggota (${_members.length})')), TextButton.icon(onPressed: _showJoinRequests, icon: const Icon(Icons.person_add_alt_1), label: const Text('Permintaan join'))]),
       Expanded(child: _busy ? const Center(child: CircularProgressIndicator()) : _messages.isEmpty ? const Center(child: Text('Belum ada pesan')) : ListView.builder(padding: const EdgeInsets.all(12), itemCount: _messages.length, itemBuilder: (_, i) => _messageTile(_messages[i]))),
-      SafeArea(top: false, child: Padding(padding: const EdgeInsets.fromLTRB(10, 6, 10, 8), child: Row(children: [Expanded(child: TextField(controller: _message, maxLength: 10000, decoration: const InputDecoration(hintText: 'Tulis pesan…', counterText: '', border: OutlineInputBorder()), onSubmitted: (_) => _send())), const SizedBox(width: 8), IconButton.filled(onPressed: _send, icon: const Icon(Icons.send))]))),
+      if (_attachment != null) ListTile(dense: true, leading: const Icon(Icons.attach_file), title: Text(_attachment!.name, maxLines: 1, overflow: TextOverflow.ellipsis), subtitle: Text('${((_attachmentSize ?? 0) / (1024 * 1024)).toStringAsFixed(1)} MB • batas ${(_mediaLimitBytes / (1024 * 1024)).toStringAsFixed(1)} MB'), trailing: IconButton(onPressed: () => setState(() { _attachment = null; _attachmentSize = null; }), icon: const Icon(Icons.close))),
+      SafeArea(top: false, child: Padding(padding: const EdgeInsets.fromLTRB(10, 6, 10, 8), child: Row(children: [IconButton(tooltip: 'Lampirkan foto/file', onPressed: _sending ? null : _pickAttachment, icon: const Icon(Icons.attach_file)), Expanded(child: TextField(controller: _message, maxLength: 10000, decoration: const InputDecoration(hintText: 'Tulis pesan…', counterText: '', border: OutlineInputBorder()), onSubmitted: (_) => _send())), const SizedBox(width: 8), IconButton.filled(onPressed: _sending ? null : _send, icon: _sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send))]))),
       const Padding(padding: EdgeInsets.only(bottom: 5), child: Text('Riwayat pesan: retensi server 30 hari sesuai migrasi.', style: TextStyle(fontSize: 11, color: Colors.grey))),
     ]),
   );
@@ -306,7 +403,15 @@ class _GroupRoomState extends State<_GroupRoom> {
     final isBot = m['message_kind'] == 'bot';
     final sender = isBot ? 'Bot WarungFT' : (m['sender_id']?.toString() ?? 'Pengguna');
     final senderLabel = isBot ? sender : sender.substring(0, sender.length > 8 ? 8 : sender.length);
-    return Card(child: ListTile(title: Text(m['body']?.toString() ?? (m['attachment_name'] ?? 'Lampiran')), subtitle: Text('$senderLabel • ${m['created_at']}'), trailing: !isBot && _admin ? IconButton(tooltip: _pins.contains(m['id'].toString()) ? 'Lepas pin' : 'Pin pesan', icon: Icon(_pins.contains(m['id'].toString()) ? Icons.push_pin : Icons.push_pin_outlined), onPressed: () => _togglePin(m)) : null));
+    final path = m['attachment_path'] as String?;
+    final mime = (m['attachment_mime'] ?? '').toString();
+    return Card(child: Padding(padding: const EdgeInsets.all(10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (path != null && mime.startsWith('image/')) FutureBuilder<String>(future: widget.client.storage.from('group-attachments').createSignedUrl(path, 90), builder: (context, snap) => snap.hasData ? ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.network(snap.data!, width: 240, height: 180, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined))) : const SizedBox(width: 240, height: 70, child: Center(child: CircularProgressIndicator()))),
+      if (path != null) Row(children: [const Icon(Icons.insert_drive_file_outlined), const SizedBox(width: 8), Expanded(child: Text((m['attachment_name'] ?? 'Lampiran').toString(), maxLines: 2, overflow: TextOverflow.ellipsis)), TextButton.icon(onPressed: () => _saveAttachment(m), icon: const Icon(Icons.download, size: 18), label: const Text('Simpan'))]),
+      if ((m['body'] ?? '').toString().isNotEmpty) Padding(padding: const EdgeInsets.only(top: 5), child: Text(m['body'].toString())),
+      Text('$senderLabel • ${m['created_at']}', style: Theme.of(context).textTheme.labelSmall),
+      if (!isBot && _admin) Align(alignment: Alignment.centerRight, child: IconButton(tooltip: _pins.contains(m['id'].toString()) ? 'Lepas pin' : 'Pin pesan', icon: Icon(_pins.contains(m['id'].toString()) ? Icons.push_pin : Icons.push_pin_outlined), onPressed: () => _togglePin(m))),
+    ])));
   }
 
   Future<void> _showMembers() async {
