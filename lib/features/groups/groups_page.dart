@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -8,6 +7,10 @@ import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../chat/chat_store.dart';
+import '../chat/chat_time.dart';
+
+const _groupGold = Color(0xFFD9A441);
 
 /// Group discovery, membership and messaging backed by the group_chat_platform migration.
 class GroupsPage extends StatefulWidget {
@@ -22,6 +25,8 @@ class GroupsPage extends StatefulWidget {
 class _GroupsPageState extends State<GroupsPage> {
   List<Map<String, dynamic>> _groups = [];
   Set<String> _membershipIds = {};
+  Map<String, Map<String, dynamic>> _lastGroupMessages = {};
+  Map<String, int> _groupUnreadCounts = {};
   bool _loading = true;
   String? _error;
   bool get _globalAdmin => widget.role == 'owner' || widget.role == 'admin';
@@ -41,6 +46,24 @@ class _GroupsPageState extends State<GroupsPage> {
       final myId = widget.client.auth.currentUser?.id;
       final mine = memberships.where((e) => e['user_id']?.toString() == myId).toList();
       final ids = mine.map((e) => e['group_id'].toString()).toSet();
+      final lastMessages = <String, Map<String, dynamic>>{};
+      final unreadCounts = <String, int>{};
+      if (ids.isNotEmpty) {
+        final messageRows = await widget.client.from('group_messages')
+            .select('id,group_id,sender_id,message_kind,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at')
+            .inFilter('group_id', ids.toList())
+            .order('created_at', ascending: false)
+            .limit(500);
+        final messages = List<Map<String, dynamic>>.from(messageRows as List);
+        final store = ChatStore.forUser(myId!);
+        await store.cacheGroupMessages(messages);
+        for (final message in messages) {
+          lastMessages.putIfAbsent(message['group_id'].toString(), () => message);
+        }
+        for (final groupId in ids) {
+          unreadCounts[groupId] = await store.groupUnreadCount(groupId, myId);
+        }
+      }
       final groups = List<Map<String, dynamic>>.from(rows as List)
         ..sort((a, b) => (a['name'] ?? '').toString().toLowerCase().compareTo((b['name'] ?? '').toString().toLowerCase()));
       for (final group in groups) {
@@ -48,7 +71,7 @@ class _GroupsPageState extends State<GroupsPage> {
         if (membership.isNotEmpty) group['_member_role'] = membership.first['member_role'];
       }
       if (!mounted) return;
-      setState(() { _groups = groups; _membershipIds = ids; _loading = false; _error = null; });
+      setState(() { _groups = groups; _membershipIds = ids; _lastGroupMessages = lastMessages; _groupUnreadCounts = unreadCounts; _loading = false; _error = null; });
     } catch (e) {
       if (!mounted) return;
       setState(() { _loading = false; _error = 'Daftar grup tidak dapat dimuat: $e'; });
@@ -124,12 +147,21 @@ class _GroupsPageState extends State<GroupsPage> {
     final id = group['id'].toString();
     final member = _membershipIds.contains(id);
     final visibility = group['visibility'] ?? 'private';
+    final last = _lastGroupMessages[id];
+    final preview = last == null
+        ? (group['description'] ?? 'Belum ada pesan').toString()
+        : ((last['body'] ?? '').toString().isNotEmpty ? last['body'].toString() : 'Lampiran: ${last['attachment_name'] ?? 'file'}');
+    final unread = _groupUnreadCounts[id] ?? 0;
     return Card(child: ListTile(
       leading: CircleAvatar(child: Icon(visibility == 'private' ? Icons.lock_outline : visibility == 'staff' ? Icons.admin_panel_settings_outlined : Icons.groups_outlined)),
       title: Text(group['name']?.toString() ?? 'Grup'),
-      subtitle: Text('${visibility == 'public' ? 'Publik' : visibility == 'staff' ? 'Staf' : 'Privat'}${member ? ' • Anggota' : ''}${group['chat_locked'] == true ? ' • Chat terkunci' : ''}\n${group['description'] ?? 'Tanpa deskripsi'}', maxLines: 3, overflow: TextOverflow.ellipsis),
+      subtitle: Text('${visibility == 'public' ? 'Publik' : visibility == 'staff' ? 'Staf' : 'Privat'}${member ? ' • Anggota' : ''}${group['chat_locked'] == true ? ' • Chat terkunci' : ''}\n$preview', maxLines: 2, overflow: TextOverflow.ellipsis),
       isThreeLine: true,
-      trailing: member ? const Icon(Icons.chevron_right) : const Icon(Icons.person_add_alt_1),
+      trailing: member ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        if (last != null) Text(ChatTime.clock(last['created_at']), style: Theme.of(context).textTheme.labelSmall),
+        if (unread > 0) Badge(label: Text('$unread'), backgroundColor: _groupGold),
+        if (unread == 0) const Icon(Icons.chevron_right, size: 18),
+      ]) : const Icon(Icons.person_add_alt_1),
       onTap: () => member ? _openGroup(group) : _requestJoin(group),
     ));
   }
@@ -151,14 +183,21 @@ class _GroupRoom extends StatefulWidget {
 
 class _GroupRoomState extends State<_GroupRoom> {
   final _message = TextEditingController();
+  final _scroll = ScrollController();
   PlatformFile? _attachment;
   int? _attachmentSize;
   int _mediaLimitBytes = 20971520;
   bool _sending = false;
   List<Map<String, dynamic>> _messages = [];
   List<Map<String, dynamic>> _members = [];
+  Map<String, String> _memberLabels = {};
   Set<String> _pins = {};
   bool _busy = true;
+  bool _loadingOlder = false;
+  bool _hasMoreLocal = true;
+  bool _searchOpen = false;
+  String _searchQuery = '';
+  int _visibleMessageCount = 50;
   String? _loadError;
   String get _id => widget.group['id'].toString();
   bool get _admin => widget.globalAdmin || const ['owner', 'admin', 'moderator'].contains(widget.group['_member_role']);
@@ -166,9 +205,9 @@ class _GroupRoomState extends State<_GroupRoom> {
   bool get _canManageBot => const ['owner', 'admin'].contains(widget.group['_member_role']);
 
   @override
-  void initState() { super.initState(); _load(); _loadMediaLimit(); }
+  void initState() { super.initState(); _scroll.addListener(_onScroll); _load(); _loadMediaLimit(); }
   @override
-  void dispose() { _message.dispose(); super.dispose(); }
+  void dispose() { _scroll.removeListener(_onScroll); _scroll.dispose(); _message.dispose(); super.dispose(); }
 
   Future<void> _loadMediaLimit() async {
     try {
@@ -180,25 +219,55 @@ class _GroupRoomState extends State<_GroupRoom> {
   Future<void> _load() async {
     try {
       final msgRows = await widget.client.from('group_messages').select('id,group_id,sender_id,message_kind,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at').eq('group_id', _id).order('created_at', ascending: false).limit(100);
+      final remote = List<Map<String, dynamic>>.from(msgRows as List);
+      await ChatStore.forUser(widget.client.auth.currentUser!.id).cacheGroupMessages(remote);
       final memberRows = await widget.client.rpc('list_group_roster', params: {'p_group': _id});
       final pinRows = await widget.client.from('group_pins').select('message_id').eq('group_id', _id);
+      final members = List<Map<String, dynamic>>.from(memberRows as List);
+      await ChatStore.forUser(widget.client.auth.currentUser!.id).markGroupRead(_id, DateTime.now());
+      final local = await ChatStore.forUser(widget.client.auth.currentUser!.id).groupMessagesPage(_id, limit: _visibleMessageCount);
+      final labels = <String, String>{for (final member in members) member['user_id'].toString(): (member['display_name'] ?? member['username'] ?? 'Anggota').toString()};
       if (!mounted) return;
-      setState(() { _messages = List<Map<String, dynamic>>.from(msgRows as List).reversed.toList(); _members = List<Map<String, dynamic>>.from(memberRows as List); _pins = List<Map<String, dynamic>>.from(pinRows as List).map((e) => e['message_id'].toString()).toSet(); _busy = false; _loadError = null; });
-    } catch (e) { if (mounted) setState(() { _busy = false; _loadError = '$e'; }); }
+      setState(() { _messages = local; _members = members; _memberLabels = labels; _hasMoreLocal = local.length >= _visibleMessageCount; _pins = List<Map<String, dynamic>>.from(pinRows as List).map((e) => e['message_id'].toString()).toSet(); _busy = false; _loadError = null; });
+    } catch (e) {
+      final cached = await ChatStore.forUser(widget.client.auth.currentUser!.id).groupMessagesPage(_id, limit: _visibleMessageCount);
+      if (mounted) setState(() { _messages = cached; _hasMoreLocal = cached.length >= _visibleMessageCount; _busy = false; _loadError = cached.isEmpty ? '$e' : null; });
+    }
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients || _loadingOlder || !_hasMoreLocal || _messages.isEmpty) return;
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 100) _loadOlder();
+  }
+
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasMoreLocal) return;
+    setState(() => _loadingOlder = true);
+    try {
+      final older = await ChatStore.forUser(widget.client.auth.currentUser!.id).groupMessagesPage(_id, offset: _messages.length, limit: 50);
+      if (!mounted) return;
+      setState(() { _messages.addAll(older); _visibleMessageCount += older.length; _hasMoreLocal = older.length == 50; _loadingOlder = false; });
+    } catch (_) { if (mounted) setState(() => _loadingOlder = false); }
   }
 
   void _toast(String s) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s))); }
 
   Future<void> _pickAttachment() async {
     try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
-      if (!mounted || result == null || result.files.isEmpty) return;
-      final file = result.files.first;
-      if (file.size > _mediaLimitBytes) {
+      final files = await FilePicker.pickFiles(type: FileType.any);
+      if (!mounted || files.isEmpty) return;
+      final file = files.first;
+      final size = await file.length();
+      if (!mounted) return;
+      if (size == null) {
+        _toast('Ukuran file tidak dapat dibaca.');
+        return;
+      }
+      if (size > _mediaLimitBytes) {
         _toast('Ukuran maksimal ${(_mediaLimitBytes / (1024 * 1024)).toStringAsFixed(1)} MB.');
         return;
       }
-      setState(() { _attachment = file; _attachmentSize = file.size; });
+      setState(() { _attachment = file; _attachmentSize = size; });
     } catch (_) { _toast('Pemilih file tidak dapat dibuka.'); }
   }
 
@@ -229,8 +298,7 @@ class _GroupRoomState extends State<_GroupRoom> {
       int? size;
       if (_attachment != null) {
         final file = _attachment!;
-        var bytes = file.bytes ?? (file.path == null ? null : await File(file.path!).readAsBytes());
-        if (bytes == null) throw const FormatException('File tidak dapat dibaca.');
+        var bytes = await file.readAsBytes();
         if (bytes.length > _mediaLimitBytes) throw const FormatException('File melebihi batas ukuran grup.');
         name = file.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
         mime = _mimeFor(name);
@@ -385,33 +453,79 @@ class _GroupRoomState extends State<_GroupRoom> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.group['name']?.toString() ?? 'Grup'), actions: [if (_admin) PopupMenuButton<String>(onSelected: (v) async { try { if (v == 'invite') await _invite(); if (v == 'edit') await _edit(); if (v == 'controls') await _controls(); if (v == 'schedule') await _scheduleLock(); if (v == 'archive') await _archive(); if (v == 'bot') await _botSettings(); } catch (e) { _toast('Aksi gagal: $e'); } }, itemBuilder: (_) => [const PopupMenuItem(value: 'invite', child: Text('Buat undangan')), const PopupMenuItem(value: 'edit', child: Text('Identitas/visibilitas')), const PopupMenuItem(value: 'controls', child: Text('Kontrol chat')), if (_canManageBot) const PopupMenuItem(value: 'bot', child: Text('Bot admin grup')), const PopupMenuItem(value: 'schedule', child: Text('Jadwalkan kunci')), if (_owner) const PopupMenuItem(value: 'archive', child: Text('Arsipkan grup'))])]),
+    appBar: AppBar(title: Row(children: [CircleAvatar(radius: 17, backgroundColor: _groupGold.withValues(alpha: .2), child: const Icon(Icons.groups_outlined, color: _groupGold, size: 19)), const SizedBox(width: 9), Expanded(child: Text(widget.group['name']?.toString() ?? 'Grup', maxLines: 1, overflow: TextOverflow.ellipsis))]), actions: [IconButton(tooltip: _searchOpen ? 'Tutup pencarian' : 'Cari pesan', icon: Icon(_searchOpen ? Icons.close : Icons.search), onPressed: () => setState(() { _searchOpen = !_searchOpen; _searchQuery = ''; })), if (_admin) PopupMenuButton<String>(onSelected: (v) async { try { if (v == 'invite') await _invite(); if (v == 'edit') await _edit(); if (v == 'controls') await _controls(); if (v == 'schedule') await _scheduleLock(); if (v == 'archive') await _archive(); if (v == 'bot') await _botSettings(); } catch (e) { _toast('Aksi gagal: $e'); } }, itemBuilder: (_) => [const PopupMenuItem(value: 'invite', child: Text('Buat undangan')), const PopupMenuItem(value: 'edit', child: Text('Identitas/visibilitas')), const PopupMenuItem(value: 'controls', child: Text('Kontrol chat')), if (_canManageBot) const PopupMenuItem(value: 'bot', child: Text('Bot admin grup')), const PopupMenuItem(value: 'schedule', child: Text('Jadwalkan kunci')), if (_owner) const PopupMenuItem(value: 'archive', child: Text('Arsipkan grup'))])]),
     body: Column(children: [
+      if (_searchOpen) Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: TextField(autofocus: true, decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: 'Cari dalam grup', filled: true, border: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none)), onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()))),
       if (_loadError != null) MaterialBanner(content: Text('Sebagian data grup tidak dapat dibaca: $_loadError'), actions: [TextButton(onPressed: _load, child: const Text('Coba lagi'))]),
       _identity(),
       if (_admin) Wrap(alignment: WrapAlignment.start, children: [TextButton.icon(onPressed: _showMembers, icon: const Icon(Icons.people_outline), label: Text('Anggota (${_members.length})')), TextButton.icon(onPressed: _showJoinRequests, icon: const Icon(Icons.person_add_alt_1), label: const Text('Permintaan join'))]),
-      Expanded(child: _busy ? const Center(child: CircularProgressIndicator()) : _messages.isEmpty ? const Center(child: Text('Belum ada pesan')) : ListView.builder(padding: const EdgeInsets.all(12), itemCount: _messages.length, itemBuilder: (_, i) => _messageTile(_messages[i]))),
+      Expanded(child: _busy ? const Center(child: CircularProgressIndicator()) : _messages.isEmpty ? const Center(child: Text('Belum ada pesan')) : ListView.builder(controller: _scroll, reverse: true, padding: const EdgeInsets.symmetric(vertical: 10), itemCount: _filteredMessages().length + (_loadingOlder ? 1 : 0), itemBuilder: (_, i) { if (_loadingOlder && i == _filteredMessages().length) return const Padding(padding: EdgeInsets.all(12), child: Center(child: CircularProgressIndicator())); final filtered = _filteredMessages(); final message = filtered[i]; final beginsDay = i == 0 || !ChatTime.sameLocalDay(filtered[i - 1]['created_at'], message['created_at']); return Column(children: [if (beginsDay) _dateSeparator(message['created_at']), _messageTile(message)]); })),
       if (_attachment != null) ListTile(dense: true, leading: const Icon(Icons.attach_file), title: Text(_attachment!.name, maxLines: 1, overflow: TextOverflow.ellipsis), subtitle: Text('${((_attachmentSize ?? 0) / (1024 * 1024)).toStringAsFixed(1)} MB • batas ${(_mediaLimitBytes / (1024 * 1024)).toStringAsFixed(1)} MB'), trailing: IconButton(onPressed: () => setState(() { _attachment = null; _attachmentSize = null; }), icon: const Icon(Icons.close))),
-      SafeArea(top: false, child: Padding(padding: const EdgeInsets.fromLTRB(10, 6, 10, 8), child: Row(children: [IconButton(tooltip: 'Lampirkan foto/file', onPressed: _sending ? null : _pickAttachment, icon: const Icon(Icons.attach_file)), Expanded(child: TextField(controller: _message, maxLength: 10000, decoration: const InputDecoration(hintText: 'Tulis pesan…', counterText: '', border: OutlineInputBorder()), onSubmitted: (_) => _send())), const SizedBox(width: 8), IconButton.filled(onPressed: _sending ? null : _send, icon: _sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send))]))),
-      const Padding(padding: EdgeInsets.only(bottom: 5), child: Text('Riwayat pesan: retensi server 30 hari sesuai migrasi.', style: TextStyle(fontSize: 11, color: Colors.grey))),
+      SafeArea(top: false, child: Padding(padding: const EdgeInsets.fromLTRB(8, 5, 8, 8), child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [IconButton(tooltip: 'Lampirkan foto/file', onPressed: _sending ? null : _pickAttachment, icon: const Icon(Icons.attach_file)), Expanded(child: TextField(controller: _message, minLines: 1, maxLines: 5, maxLength: 10000, decoration: InputDecoration(hintText: 'Tulis pesan…', counterText: '', filled: true, fillColor: Theme.of(context).colorScheme.surfaceContainerHighest, contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), border: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none), focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: const BorderSide(color: _groupGold))), onSubmitted: (_) => _send())), const SizedBox(width: 7), IconButton.filled(onPressed: _sending ? null : _send, icon: _sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send))]))),
     ]),
   );
 
+  List<Map<String, dynamic>> _filteredMessages() => _messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? m['attachment_name'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList();
+
   Widget _identity() => Container(width: double.infinity, color: Theme.of(context).colorScheme.surfaceContainerLow, padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${widget.group['visibility'] ?? 'private'} • ${_members.length} anggota terlihat', style: const TextStyle(fontWeight: FontWeight.w600)), if ((widget.group['description'] ?? '').toString().isNotEmpty) Text(widget.group['description'].toString()), if (widget.group['chat_locked'] == true) const Text('Chat terkunci'), if (widget.group['announcement_only'] == true) const Text('Mode pengumuman'), if ((widget.group['slow_mode_seconds'] ?? 0) != 0) Text('Slow mode ${widget.group['slow_mode_seconds']} detik')]));
+
+  Widget _dateSeparator(dynamic timestamp) => Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Center(child: DecoratedBox(decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(14)), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5), child: Text(ChatTime.dayLabel(timestamp), style: Theme.of(context).textTheme.labelSmall)))));
 
   Widget _messageTile(Map<String, dynamic> m) {
     final isBot = m['message_kind'] == 'bot';
-    final sender = isBot ? 'Bot WarungFT' : (m['sender_id']?.toString() ?? 'Pengguna');
-    final senderLabel = isBot ? sender : sender.substring(0, sender.length > 8 ? 8 : sender.length);
+    final own = m['sender_id']?.toString() == widget.client.auth.currentUser?.id;
+    final sender = isBot ? 'Bot WarungFT' : (_memberLabels[m['sender_id']?.toString()] ?? 'Anggota');
+    final body = (m['body'] ?? '').toString();
+    final pinned = _pins.contains(m['id'].toString());
     final path = m['attachment_path'] as String?;
     final mime = (m['attachment_mime'] ?? '').toString();
-    return Card(child: Padding(padding: const EdgeInsets.all(10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      if (path != null && mime.startsWith('image/')) FutureBuilder<String>(future: widget.client.storage.from('group-attachments').createSignedUrl(path, 90), builder: (context, snap) => snap.hasData ? ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.network(snap.data!, width: 240, height: 180, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined))) : const SizedBox(width: 240, height: 70, child: Center(child: CircularProgressIndicator()))),
-      if (path != null) Row(children: [const Icon(Icons.insert_drive_file_outlined), const SizedBox(width: 8), Expanded(child: Text((m['attachment_name'] ?? 'Lampiran').toString(), maxLines: 2, overflow: TextOverflow.ellipsis)), TextButton.icon(onPressed: () => _saveAttachment(m), icon: const Icon(Icons.download, size: 18), label: const Text('Simpan'))]),
-      if ((m['body'] ?? '').toString().isNotEmpty) Padding(padding: const EdgeInsets.only(top: 5), child: Text(m['body'].toString())),
-      Text('$senderLabel • ${m['created_at']}', style: Theme.of(context).textTheme.labelSmall),
-      if (!isBot && _admin) Align(alignment: Alignment.centerRight, child: IconButton(tooltip: _pins.contains(m['id'].toString()) ? 'Lepas pin' : 'Pin pesan', icon: Icon(_pins.contains(m['id'].toString()) ? Icons.push_pin : Icons.push_pin_outlined), onPressed: () => _togglePin(m))),
-    ])));
+    return Align(
+      alignment: own ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 320),
+        margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: own ? _groupGold.withValues(alpha: .24) : Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(15),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (!own) Padding(
+            padding: const EdgeInsets.only(bottom: 3),
+            child: Text(sender, style: const TextStyle(fontWeight: FontWeight.w600, color: _groupGold)),
+          ),
+          if (path != null && mime.startsWith('image/')) FutureBuilder<String>(
+            future: widget.client.storage.from('group-attachments').createSignedUrl(path, 90),
+            builder: (context, snap) => snap.hasData
+                ? ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.network(snap.data!, width: 240, height: 180, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined)))
+                : const SizedBox(width: 240, height: 70, child: Center(child: CircularProgressIndicator())),
+          ),
+          if (path != null) Row(children: [
+            const Icon(Icons.insert_drive_file_outlined, size: 18),
+            const SizedBox(width: 6),
+            Expanded(child: Text((m['attachment_name'] ?? 'Lampiran').toString(), maxLines: 2, overflow: TextOverflow.ellipsis)),
+            TextButton.icon(onPressed: () => _saveAttachment(m), icon: const Icon(Icons.download, size: 18), label: const Text('Simpan')),
+          ]),
+          if (body.isNotEmpty) Text(body),
+          if (body.isEmpty && path == null) const Text('Pesan tidak tersedia'),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            if (pinned) const Padding(
+              padding: EdgeInsets.only(right: 4),
+              child: Icon(Icons.push_pin, size: 13),
+            ),
+            Text(ChatTime.clock(m['created_at']), style: Theme.of(context).textTheme.labelSmall),
+            if (!isBot && _admin) IconButton(
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 24),
+              padding: EdgeInsets.zero,
+              tooltip: pinned ? 'Lepas pin' : 'Pin pesan',
+              icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined, size: 16),
+              onPressed: () => _togglePin(m),
+            ),
+          ]),
+        ]),
+      ),
+    );
   }
 
   Future<void> _showMembers() async {

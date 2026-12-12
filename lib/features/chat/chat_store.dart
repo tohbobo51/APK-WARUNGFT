@@ -14,7 +14,7 @@ class ChatStore {
     final dir = await getApplicationSupportDirectory();
     _database = await openDatabase(
       p.join(dir.path, 'warungft_chat_$userId.db'),
-      version: 3,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''CREATE TABLE conversations (
           id TEXT PRIMARY KEY, partner_id TEXT NOT NULL, partner_username TEXT,
@@ -28,6 +28,13 @@ class ChatStore {
           created_at TEXT NOT NULL, is_delivered INTEGER NOT NULL DEFAULT 0,
           reply_to TEXT, edited_at TEXT, deleted_at TEXT, reactions TEXT)''');
         await db.execute('CREATE INDEX messages_conversation_idx ON messages(conversation_id, created_at)');
+        await db.execute('''CREATE TABLE cached_group_messages (
+          id TEXT PRIMARY KEY, group_id TEXT NOT NULL, sender_id TEXT,
+          message_kind TEXT NOT NULL DEFAULT 'user', body TEXT,
+          attachment_path TEXT, attachment_name TEXT, attachment_mime TEXT,
+          attachment_size INTEGER, created_at TEXT NOT NULL)''');
+        await db.execute('CREATE INDEX cached_group_messages_idx ON cached_group_messages(group_id, created_at DESC, id DESC)');
+        await db.execute('CREATE TABLE group_read_state (group_id TEXT PRIMARY KEY, last_read_at TEXT NOT NULL)');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await db.execute('ALTER TABLE conversations ADD COLUMN partner_avatar_updated_at TEXT');
@@ -38,6 +45,19 @@ class ChatStore {
           await db.execute('ALTER TABLE messages ADD COLUMN edited_at TEXT');
           await db.execute('ALTER TABLE messages ADD COLUMN deleted_at TEXT');
           await db.execute('ALTER TABLE messages ADD COLUMN reactions TEXT');
+        }
+        if (oldVersion < 4) {
+          await db.execute('''CREATE TABLE cached_group_messages (
+            id TEXT PRIMARY KEY, group_id TEXT NOT NULL, sender_id TEXT,
+            body TEXT, attachment_name TEXT, created_at TEXT NOT NULL)''');
+          await db.execute('CREATE INDEX cached_group_messages_idx ON cached_group_messages(group_id, created_at DESC, id DESC)');
+          await db.execute('CREATE TABLE group_read_state (group_id TEXT PRIMARY KEY, last_read_at TEXT NOT NULL)');
+        }
+        if (oldVersion < 5) {
+          await db.execute("ALTER TABLE cached_group_messages ADD COLUMN message_kind TEXT NOT NULL DEFAULT 'user'");
+          await db.execute('ALTER TABLE cached_group_messages ADD COLUMN attachment_path TEXT');
+          await db.execute('ALTER TABLE cached_group_messages ADD COLUMN attachment_mime TEXT');
+          await db.execute('ALTER TABLE cached_group_messages ADD COLUMN attachment_size INTEGER');
         }
       },
     );
@@ -100,6 +120,71 @@ class ChatStore {
   Future<List<Map<String, dynamic>>> messages(String conversationId) async =>
       (await (await database).query('messages', where: 'conversation_id = ?', whereArgs: [conversationId], orderBy: 'created_at DESC', limit: 500))
           .map((e) => Map<String, dynamic>.from(e)).toList();
+
+  Future<List<Map<String, dynamic>>> messagesPage(
+    String conversationId, {
+    int offset = 0,
+    int limit = 50,
+  }) async =>
+      (await (await database).query(
+        'messages',
+        where: 'conversation_id = ?',
+        whereArgs: [conversationId],
+        orderBy: 'created_at DESC, id DESC',
+        limit: limit,
+        offset: offset,
+      )).map((row) => Map<String, dynamic>.from(row)).toList();
+
+  Future<void> cacheGroupMessages(List<Map<String, dynamic>> rows) async {
+    final db = await database;
+    final batch = db.batch();
+    for (final row in rows) {
+      batch.insert('cached_group_messages', {
+        'id': row['id'].toString(),
+        'group_id': row['group_id'].toString(),
+        'sender_id': row['sender_id']?.toString(),
+        'message_kind': row['message_kind'] ?? 'user',
+        'body': row['body'],
+        'attachment_path': row['attachment_path'],
+        'attachment_name': row['attachment_name'],
+        'attachment_mime': row['attachment_mime'],
+        'attachment_size': row['attachment_size'],
+        'created_at': row['created_at'].toString(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<List<Map<String, dynamic>>> groupMessagesPage(
+    String groupId, {
+    int offset = 0,
+    int limit = 50,
+  }) async =>
+      (await (await database).query(
+        'cached_group_messages',
+        where: 'group_id = ?',
+        whereArgs: [groupId],
+        orderBy: 'created_at DESC, id DESC',
+        limit: limit,
+        offset: offset,
+      )).map((row) => Map<String, dynamic>.from(row)).toList();
+
+  Future<void> markGroupRead(String groupId, DateTime at) async => (await database).insert(
+        'group_read_state',
+        {'group_id': groupId, 'last_read_at': at.toUtc().toIso8601String()},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+  Future<int> groupUnreadCount(String groupId, String currentUserId) async {
+    final db = await database;
+    final state = await db.query('group_read_state', where: 'group_id = ?', whereArgs: [groupId], limit: 1);
+    if (state.isEmpty) return 0;
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) AS total FROM cached_group_messages WHERE group_id = ? AND sender_id IS NOT NULL AND sender_id <> ? AND created_at > ?',
+      [groupId, currentUserId, state.first['last_read_at']],
+    );
+    return (result.first['total'] as int?) ?? 0;
+  }
 
   Future<void> markDelivered(String id) async => (await database).update('messages', {'is_delivered': 1}, where: 'id = ?', whereArgs: [id]);
 
