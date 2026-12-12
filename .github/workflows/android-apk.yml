@@ -79,6 +79,75 @@ jobs:
               p.write_text(s)
           PY
 
+      - name: Add Firebase (Google Services) configuration
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GOOGLE_SERVICES_JSON" ]]; then
+            echo "Secret GOOGLE_SERVICES_JSON belum diisi. Isi dengan seluruh isi file google-services.json dari Firebase (Settings > Secrets and variables > Actions)." >&2
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          def fail(message):
+              raise SystemExit(message)
+
+          try:
+              data = json.loads(Path('android/app/google-services.json').read_text())
+          except Exception:
+              fail('Isi secret GOOGLE_SERVICES_JSON bukan JSON yang valid. Salin ulang seluruh isi file google-services.json.')
+          packages = [
+              c.get('client_info', {}).get('android_client_info', {}).get('package_name')
+              for c in data.get('client', [])
+          ]
+
+          app_kts, app_groovy = Path('android/app/build.gradle.kts'), Path('android/app/build.gradle')
+          set_kts, set_groovy = Path('android/settings.gradle.kts'), Path('android/settings.gradle')
+          app = app_kts if app_kts.exists() else app_groovy
+          settings = set_kts if set_kts.exists() else set_groovy
+          if not app.exists() or not settings.exists():
+              fail('File Gradle Android tidak ditemukan.')
+
+          app_text = app.read_text()
+          m = re.search(r'applicationId\s*=?\s*"([^"]+)"', app_text)
+          if not m:
+              fail('applicationId tidak ditemukan di Gradle.')
+          app_id = m.group(1)
+          if app_id not in packages:
+              fail(f'google-services.json tidak berisi aplikasi dengan package name {app_id}. Daftarkan aplikasi Android dengan nama paket itu di Firebase, lalu unduh ulang filenya.')
+
+          plugin_id = 'com.google.gms.google-services'
+          if plugin_id not in settings.read_text():
+              s = settings.read_text()
+              pat = r'(?m)^([ \t]*)id\s*\(?\s*"com\.android\.application"\s*\)?\s*version\s*"([^"]+)"\s*apply\s*false[ \t]*$'
+              s, n = re.subn(
+                  pat,
+                  lambda mm: mm.group(0) + '\n' + mm.group(1)
+                      + ('id("%s") version "4.4.2" apply false' % plugin_id if settings.suffix == '.kts'
+                         else 'id "%s" version "4.4.2" apply false' % plugin_id),
+                  s, count=1)
+              if n != 1:
+                  fail('Tidak bisa menambahkan plugin Google Services ke settings Gradle.')
+              settings.write_text(s)
+
+          if plugin_id not in app_text:
+              pat = r'(?m)^([ \t]*)id\s*\(?\s*"com\.android\.application"\s*\)?[ \t]*$'
+              app_text, n = re.subn(
+                  pat,
+                  lambda mm: mm.group(0) + '\n' + mm.group(1)
+                      + ('id("%s")' % plugin_id if app.suffix == '.kts' else 'id "%s"' % plugin_id),
+                  app_text, count=1)
+              if n != 1:
+                  fail('Tidak bisa mengaktifkan plugin Google Services di app Gradle.')
+              app.write_text(app_text)
+          print('Firebase config OK untuk', app_id)
+          PY
+
       - name: Configure persistent release signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
