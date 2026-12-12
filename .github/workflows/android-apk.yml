@@ -202,7 +202,9 @@ jobs:
         run: flutter pub get
 
       - name: Analyze Flutter source
-        run: flutter analyze
+        # Flutter stable 3.50 currently reports existing deprecated APIs as
+        # info-level notices. Keep those visible, but fail on warnings/errors.
+        run: flutter analyze --no-fatal-infos
 
       - name: Run Flutter tests
         run: flutter test
