@@ -8,6 +8,8 @@ import 'package:image/image.dart' as img;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'features/chat/chat_page.dart';
+import 'features/groups/groups_page.dart';
+import 'features/admin/admin_page.dart';
 import 'features/profile/profile_settings_page.dart';
 import 'features/score/score_page.dart';
 import 'features/slots/slots_page.dart';
@@ -237,7 +239,7 @@ class _HomeShellState extends State<HomeShell> {
   }
   void _profileUpdated(Map<String,dynamic> value) => setState(()=>currentProfile=value);
   @override Widget build(BuildContext context) {
-    final pages = [ChatPage(client:supabase), const PlaceholderPage(title:'Grup', icon:Icons.groups_outlined, message:'Fitur grup belum tersedia.'), const SlotsPage(), const ScorePage(), ProfilePage(profile:currentProfile, toggleTheme:widget.toggleTheme, isDark:widget.isDark, onProfileUpdated:_profileUpdated)];
+    final pages = [ChatPage(client:supabase), GroupsPage(client:supabase, role:(currentProfile['role']??'user').toString()), const SlotsPage(), const ScorePage(), ProfilePage(profile:currentProfile, toggleTheme:widget.toggleTheme, isDark:widget.isDark, onProfileUpdated:_profileUpdated)];
     return Scaffold(body: IndexedStack(index:selected, children:pages), bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.confirmation_number_outlined),label:'Slot'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
   }
 }
@@ -284,6 +286,7 @@ class ProfilePage extends StatelessWidget {
       if ((profile['in_game_name']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.tag),title:const Text('Nama in-game'),subtitle:Text(profile['in_game_name'])),
       if(badge.isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Chip(label:Text(badge),avatar:const Icon(Icons.verified,size:16),backgroundColor:gold.withValues(alpha:.2)))),
       const SizedBox(height:10),ListTile(leading:const Icon(Icons.manage_accounts_outlined),title:const Text('Pengaturan profil'),subtitle:const Text('Username, ID, bio, nama, dan foto profil'),onTap:()=>_editProfile(context)),
+      ListTile(leading:Icon(role=='owner' || role=='admin' ? Icons.admin_panel_settings_outlined : Icons.campaign_outlined),title:Text(role=='owner' || role=='admin' ? 'Administrasi WarungFT' : 'Pengumuman resmi'),subtitle:Text(role=='owner' || role=='admin' ? 'Pengumuman dan pengaturan aplikasi' : 'Informasi dari WarungFT'),onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AdminPage(client:supabase,role:role)))),
       const SizedBox(height:24),ListTile(leading:Icon(isDark?Icons.light_mode:Icons.dark_mode),title:const Text('Tema terang/gelap'),trailing:Switch(value:isDark,onChanged:(_)=>toggleTheme())),
       const Divider(),ListTile(leading:const Icon(Icons.logout),title:const Text('Keluar dari perangkat ini'),onTap:()=>supabase.auth.signOut()),
       ListTile(leading:const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:()=>supabase.auth.signOut(scope:SignOutScope.global)),

@@ -25,6 +25,7 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   List<Map<String, dynamic>> _conversations = [];
+  List<Map<String, dynamic>> _requests = [];
   bool _loading = true;
   String? _error;
   Timer? _refreshTimer;
@@ -59,6 +60,8 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final rows = await widget.client.rpc('list_direct_conversations');
       final parsed = List<Map<String, dynamic>>.from(rows as List);
+      final requestRows = await widget.client.rpc('list_direct_requests');
+      _requests = List<Map<String, dynamic>>.from(requestRows as List);
       await ChatStore.forUser(widget.client.auth.currentUser!.id).cacheConversations(parsed);
       if (!mounted) return;
       setState(() {
@@ -107,6 +110,15 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _showRequests() async { await _refresh(); if (!mounted) return; if (_requests.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Tidak ada permintaan pesan.'))); } }
+
+  Future<void> _requestResponse(Map<String, dynamic> request, bool accept) async {
+    try {
+      await widget.client.rpc('respond_direct_request', params: {'target_conversation_id': request['conversation_id'], 'accept_request': accept});
+      await _refresh();
+    } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Permintaan belum dapat diproses.'))); }
+  }
+
   Future<void> _searchUsers() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -130,25 +142,34 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Chat')),
+        appBar: AppBar(title: const Text('Chat'), actions: [IconButton(tooltip: 'Permintaan pesan', icon: Badge(label: Text('${_requests.length}'), isLabelVisible: _requests.isNotEmpty, child: const Icon(Icons.mail_outline)), onPressed: _showRequests)]),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : RefreshIndicator(
                 onRefresh: _refresh,
                 child: _error != null
                     ? ListView(children: [const SizedBox(height: 100), Center(child: Text(_error!))])
-                    : _conversations.isEmpty
+                    : _conversations.isEmpty && _requests.isEmpty
                         ? ListView(children: const [
                             SizedBox(height: 120),
                             Icon(Icons.chat_bubble_outline, size: 54, color: _chatGold),
                             SizedBox(height: 14),
                             Center(child: Text('Belum ada percakapan. Ketuk + untuk mencari username.')),
                           ])
-                        : ListView.separated(
-                            itemCount: _conversations.length,
-                            separatorBuilder: (_, __) => const Divider(height: 1, indent: 76),
-                            itemBuilder: (context, index) {
-                              final row = _conversations[index];
+                        : ListView(children: [
+                            if (_requests.isNotEmpty) ...[
+                              const Padding(padding: EdgeInsets.all(16), child: Text('Permintaan pesan', style: TextStyle(fontWeight: FontWeight.bold))),
+                              ..._requests.map((r) => ListTile(
+                                title: Text(r['requester_display_name']?.toString() ?? r['requester_username']?.toString() ?? 'Pengguna'),
+                                subtitle: Text('@${r['requester_username'] ?? ''}'),
+                                leading: const Icon(Icons.mark_email_unread_outlined),
+                                trailing: Wrap(children: [
+                                  IconButton(tooltip: 'Tolak', onPressed: () => _requestResponse(r, false), icon: const Icon(Icons.close)),
+                                  IconButton(tooltip: 'Terima', onPressed: () => _requestResponse(r, true), icon: const Icon(Icons.check)),
+                                ]),
+                              )),
+                            ],
+                            ..._conversations.map((row) {
                               final path = row['partner_avatar_path'] as String?;
                               final last = (row['last_body'] ?? '').toString();
                               final attachment = (row['last_attachment_name'] ?? '').toString();
@@ -161,17 +182,27 @@ class _ChatPageState extends State<ChatPage> {
                                 ),
                                 title: Text((row['partner_display_name'] ?? row['partner_username'] ?? 'Pengguna').toString()),
                                 subtitle: Text('@${row['partner_username'] ?? ''} · $preview', maxLines: 1, overflow: TextOverflow.ellipsis),
+                                trailing: PopupMenuButton<String>(
+                                  onSelected: (v) async {
+                                    final store = ChatStore.forUser(widget.client.auth.currentUser!.id);
+                                    if (v == 'mute') await store.setMuted(row['conversation_id'].toString(), (row['muted'] ?? 0) != 1);
+                                    else await store.setUnread(row['conversation_id'].toString(), (row['unread'] ?? 0) != 1);
+                                    await _refresh();
+                                  },
+                                  itemBuilder: (_) => [
+                                    PopupMenuItem(value: 'mute', child: Text((row['muted'] ?? 0) == 1 ? 'Aktifkan notifikasi' : 'Bisukan')),
+                                    PopupMenuItem(value: 'unread', child: Text((row['unread'] ?? 0) == 1 ? 'Tandai sudah dibaca' : 'Tandai belum dibaca')),
+                                  ],
+                                ),
                                 onTap: () => _openConversation({
-                                  'id': row['partner_id'],
-                                  'username': row['partner_username'],
-                                  'display_name': row['partner_display_name'],
-                                  'avatar_path': row['partner_avatar_path'],
+                                  'id': row['partner_id'], 'username': row['partner_username'],
+                                  'display_name': row['partner_display_name'], 'avatar_path': row['partner_avatar_path'],
                                   'avatar_updated_at': row['partner_avatar_updated_at'],
                                   '_conversation_id': row['conversation_id'] ?? row['id'],
                                 }),
                               );
-                            },
-                          ),
+                            }),
+                          ])
               ),
         floatingActionButton: FloatingActionButton(
           onPressed: _searchUsers,
@@ -293,11 +324,18 @@ class _DirectChatPageState extends State<DirectChatPage> {
   final _text = TextEditingController();
   final _scroll = ScrollController();
   List<Map<String, dynamic>> _messages = [];
+  Map<String, Map<String, int>> _reactionCounts = {};
+  Set<String> _myReactions = {};
   PlatformFile? _attachment;
   int? _attachmentSize;
   bool _loading = true;
   bool _sending = false;
   bool _syncing = false;
+  String _requestStatus = 'accepted';
+  bool _incomingRequest = false;
+  String? _replyId;
+  String? _replyExcerpt;
+  String _searchQuery = '';
   Timer? _poll;
   RealtimeChannel? _channel;
 
@@ -305,6 +343,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
   void initState() {
     super.initState();
     _loadMessages();
+    _loadConversationState();
     _channel = widget.client.channel('direct-chat-${widget.conversationId}')
       .onPostgresChanges(
         event: PostgresChangeEvent.all,
@@ -337,16 +376,46 @@ class _DirectChatPageState extends State<DirectChatPage> {
     super.dispose();
   }
 
+  Future<void> _loadConversationState() async {
+    try {
+      final row = await widget.client.from('direct_conversations').select('request_status,requester_id').eq('id', widget.conversationId).single();
+      if (mounted) setState(() { _requestStatus = row['request_status']?.toString() ?? 'accepted'; _incomingRequest = row['requester_id']?.toString() != widget.client.auth.currentUser?.id; });
+    } catch (_) {}
+  }
+
+  Future<void> _respondToRequest(bool accept) async {
+    try {
+      await widget.client.rpc('respond_direct_request', params: {'target_conversation_id': widget.conversationId, 'accept_request': accept});
+      if (!mounted) return;
+      setState(() => _requestStatus = accept ? 'accepted' : 'rejected');
+      if (!accept) Navigator.of(context).pop();
+    } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Permintaan belum dapat diproses.'))); }
+  }
+
   Future<void> _loadMessages() async {
     if (_syncing) return;
     _syncing = true;
     try {
       final rows = await widget.client.from('direct_messages')
-          .select('id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at')
+          .select('id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at,reply_to,edited_at,deleted_at')
           .eq('conversation_id', widget.conversationId)
           .order('created_at', ascending: false)
           .limit(100);
       final incoming = List<Map<String, dynamic>>.from(rows);
+      final ids = incoming.map((m) => m['id'].toString()).toList();
+      final counts = <String, Map<String, int>>{};
+      final mine = <String>{};
+      if (ids.isNotEmpty) {
+        try {
+          final reactionRows = await widget.client.from('direct_message_reactions').select('message_id,user_id,emoji').inFilter('message_id', ids);
+          for (final item in List<Map<String, dynamic>>.from(reactionRows as List)) {
+            final mid = item['message_id'].toString();
+            final emoji = item['emoji'].toString();
+            counts.putIfAbsent(mid, () => {})[emoji] = (counts[mid]?[emoji] ?? 0) + 1;
+            if (item['user_id']?.toString() == widget.client.auth.currentUser?.id) mine.add('$mid|$emoji');
+          }
+        } catch (_) {}
+      }
       await ChatStore.forUser(widget.client.auth.currentUser!.id).cacheMessages(widget.conversationId, incoming);
       for (final message in incoming) {
         if (message['sender_id'] == widget.client.auth.currentUser?.id) continue;
@@ -377,7 +446,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
       }
       final localRows = await ChatStore.forUser(widget.client.auth.currentUser!.id).messages(widget.conversationId);
       if (!mounted) return;
-      setState(() { _messages = localRows; _loading = false; });
+      setState(() { _messages = localRows; _reactionCounts = counts; _myReactions = mine; _loading = false; });
     } catch (_) {
       final cached = await ChatStore.forUser(widget.client.auth.currentUser!.id).messages(widget.conversationId);
       if (mounted) setState(() { _messages = cached; _loading = false; });
@@ -427,7 +496,7 @@ class _DirectChatPageState extends State<DirectChatPage> {
   Future<void> _send() async {
     final body = _text.text.trim();
     final file = _attachment;
-    if (_sending || (body.isEmpty && file == null)) return;
+    if (_sending || (body.isEmpty && file == null) || _requestStatus == 'rejected' || (_requestStatus == 'pending' && (_incomingRequest || _messages.isNotEmpty))) return;
     setState(() => _sending = true);
     String? uploadedPath;
     String? localAttachmentPath;
@@ -473,17 +542,18 @@ class _DirectChatPageState extends State<DirectChatPage> {
         'conversation_id': widget.conversationId,
         'sender_id': widget.client.auth.currentUser!.id,
         'body': body.isEmpty ? null : body,
+        if (_replyId != null) 'reply_to': _replyId,
         if (file != null) ...{
           'attachment_path': uploadedPath,
           'attachment_name': attachmentName,
           'attachment_mime': mime,
           'attachment_size': uploadedSize,
         },
-      }).select('id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at').single();
+      }).select('id,sender_id,body,attachment_path,attachment_name,attachment_mime,attachment_size,created_at,reply_to,edited_at,deleted_at').single();
       await ChatStore.forUser(widget.client.auth.currentUser!.id).saveOwnMessage({...Map<String, dynamic>.from(inserted), 'conversation_id': widget.conversationId, 'attachment_local_path': localAttachmentPath});
       if (!mounted) return;
       _text.clear();
-      setState(() { _attachment = null; _attachmentSize = null; });
+      setState(() { _attachment = null; _attachmentSize = null; _replyId = null; _replyExcerpt = null; });
       await _loadMessages();
     } catch (e) {
       if (uploadedPath != null) {
@@ -560,6 +630,19 @@ class _DirectChatPageState extends State<DirectChatPage> {
     } finally { reason.dispose(); }
   }
 
+  Future<void> _editMessage(Map<String, dynamic> message) async {
+    final controller = TextEditingController(text: message['body']?.toString() ?? '');
+    final value = await showDialog<String>(context: context, builder: (c) => AlertDialog(title: const Text('Edit pesan'), content: TextField(controller: controller, maxLength: 10000, maxLines: 4), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(c, controller.text.trim()), child: const Text('Simpan'))]));
+    controller.dispose(); if (value == null || value.isEmpty) return;
+    try { await widget.client.rpc('edit_direct_message', params: {'target_message_id': message['id'], 'new_body': value}); await ChatStore.forUser(widget.client.auth.currentUser!.id).updateMessage(message['id'].toString(), {'body': value, 'edited_at': DateTime.now().toUtc().toIso8601String()}); await _loadMessages(); } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pesan tidak dapat diedit.'))); }
+  }
+  Future<void> _deleteMessage(Map<String, dynamic> message) async {
+    try { await widget.client.rpc('delete_direct_message', params: {'target_message_id': message['id']}); await ChatStore.forUser(widget.client.auth.currentUser!.id).updateMessage(message['id'].toString(), {'body': 'Pesan dihapus', 'attachment_path': null, 'attachment_name': null, 'attachment_mime': null, 'attachment_size': null, 'deleted_at': DateTime.now().toUtc().toIso8601String()}); await _loadMessages(); } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pesan tidak dapat dihapus.'))); }
+  }
+  Future<void> _toggleReaction(Map<String, dynamic> message, String emoji) async {
+    try { final uid = widget.client.auth.currentUser!.id; final q = widget.client.from('direct_message_reactions'); final existing = await q.select('emoji').eq('message_id', message['id']).eq('user_id', uid).eq('emoji', emoji); if ((existing as List).isEmpty) { await widget.client.from('direct_message_reactions').insert({'message_id': message['id'], 'user_id': uid, 'emoji': emoji}); } else { await widget.client.from('direct_message_reactions').delete().eq('message_id', message['id']).eq('user_id', uid).eq('emoji', emoji); } await _loadMessages(); } catch (_) {}
+  }
+
   String _clock(dynamic value) {
     final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
     if (date == null) return '';
@@ -604,7 +687,11 @@ class _DirectChatPageState extends State<DirectChatPage> {
               label: const Text('Simpan ke perangkat'),
             ),
           ],
+          if (message['reply_to'] != null) Text('↪ ${_messages.firstWhere((m) => m['id'].toString() == message['reply_to'].toString(), orElse: () => {'body': 'Pesan yang dikutip'} )['body'] ?? 'Pesan yang dikutip'}', style: Theme.of(context).textTheme.labelSmall),
           if (body.isNotEmpty) Text(body),
+          if (message['edited_at'] != null) const Text('Diedit', style: TextStyle(fontSize: 10)),
+          if (message['deleted_at'] == null && own) Wrap(spacing: 0, children: [IconButton(visualDensity: VisualDensity.compact, tooltip: 'Balas', onPressed: () => setState(() { _replyId = message['id'].toString(); _replyExcerpt = body; }), icon: const Icon(Icons.reply, size: 18)), IconButton(visualDensity: VisualDensity.compact, tooltip: 'Edit', onPressed: body.isEmpty ? null : () => _editMessage(message), icon: const Icon(Icons.edit, size: 17)), IconButton(visualDensity: VisualDensity.compact, tooltip: 'Hapus', onPressed: () => _deleteMessage(message), icon: const Icon(Icons.delete_outline, size: 17))]),
+          if (message['deleted_at'] == null) Wrap(children: ['👍','❤️','😂'].map((emoji) { final key='${message['id']}|$emoji'; final count=_reactionCounts[message['id']?.toString()]?[emoji] ?? 0; return InkWell(onTap: () => _toggleReaction(message, emoji), child: Padding(padding: const EdgeInsets.all(4), child: Text('$emoji${count > 0 ? ' $count' : ''}', style: TextStyle(fontWeight: _myReactions.contains(key) ? FontWeight.bold : FontWeight.normal, color: _myReactions.contains(key) ? _chatGold : null)))); }).toList()),
           Align(alignment: Alignment.centerRight, child: Text(_clock(message['created_at']), style: Theme.of(context).textTheme.labelSmall)),
         ]),
       ),
@@ -638,6 +725,10 @@ class _DirectChatPageState extends State<DirectChatPage> {
         )],
       ),
       body: Column(children: [
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Cari dalam percakapan'), onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()))),
+        if (_requestStatus == 'pending' && _incomingRequest) Padding(padding: const EdgeInsets.all(8), child: Row(children: [const Expanded(child: Text('Permintaan pesan menunggu persetujuan')), TextButton(onPressed: () => _respondToRequest(false), child: const Text('Tolak')), FilledButton(onPressed: () => _respondToRequest(true), child: const Text('Terima'))])),
+        if (_requestStatus == 'pending' && !_incomingRequest) const Padding(padding: EdgeInsets.all(8), child: Text('Pesan awal terkirim; menunggu persetujuan.')),
+        if (_requestStatus == 'rejected') const Padding(padding: EdgeInsets.all(8), child: Text('Permintaan pesan ditolak.')),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -647,8 +738,8 @@ class _DirectChatPageState extends State<DirectChatPage> {
                       controller: _scroll,
                       reverse: true,
                       padding: const EdgeInsets.symmetric(vertical: 10),
-                      itemCount: _messages.length,
-                      itemBuilder: (_, index) => _message(_messages[index]),
+                      itemCount: _messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? '').toString().toLowerCase().contains(_searchQuery)).length,
+                      itemBuilder: (_, index) => _message(_messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList()[index]),
                     ),
         ),
         if (_attachment != null)
@@ -658,22 +749,23 @@ class _DirectChatPageState extends State<DirectChatPage> {
             subtitle: Text('${((_attachmentSize ?? 0) / (1024 * 1024)).toStringAsFixed(1)} MB'),
             trailing: IconButton(onPressed: () => setState(() { _attachment = null; _attachmentSize = null; }), icon: const Icon(Icons.close)),
           ),
+        if (_replyId != null) ListTile(dense: true, title: Text('Membalas: ${_replyExcerpt ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis), trailing: IconButton(onPressed: () => setState(() { _replyId = null; _replyExcerpt = null; }), icon: const Icon(Icons.close))),
         SafeArea(
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
             child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              IconButton(onPressed: _sending ? null : _pickFile, tooltip: 'Lampirkan file', icon: const Icon(Icons.attach_file)),
+              IconButton(onPressed: _sending || _requestStatus != 'accepted' ? null : _pickFile, tooltip: 'Lampirkan file', icon: const Icon(Icons.attach_file)),
               Expanded(child: TextField(
                 controller: _text,
                 minLines: 1,
                 maxLines: 5,
                 maxLength: 10000,
-                decoration: const InputDecoration(hintText: 'Tulis pesan', counterText: '', contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
+                decoration: InputDecoration(hintText: _requestStatus == 'pending' ? 'Menunggu persetujuan' : 'Tulis pesan', counterText: '', contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
               )),
               const SizedBox(width: 6),
               IconButton.filled(
-                onPressed: _sending ? null : _send,
+                onPressed: _sending || _requestStatus == 'rejected' || (_requestStatus == 'pending' && (_incomingRequest || _messages.isNotEmpty)) ? null : _send,
                 icon: _sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send),
               ),
             ]),

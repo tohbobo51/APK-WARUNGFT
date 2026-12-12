@@ -14,21 +14,31 @@ class ChatStore {
     final dir = await getApplicationSupportDirectory();
     _database = await openDatabase(
       p.join(dir.path, 'warungft_chat_$userId.db'),
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''CREATE TABLE conversations (
           id TEXT PRIMARY KEY, partner_id TEXT NOT NULL, partner_username TEXT,
           partner_display_name TEXT, partner_avatar_path TEXT, last_body TEXT,
-          partner_avatar_updated_at TEXT, last_attachment_name TEXT, last_message_at TEXT NOT NULL)''');
+          partner_avatar_updated_at TEXT, last_attachment_name TEXT, last_message_at TEXT NOT NULL,
+          muted INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0)''');
         await db.execute('''CREATE TABLE messages (
           id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, sender_id TEXT NOT NULL,
           body TEXT, attachment_path TEXT, attachment_local_path TEXT,
           attachment_name TEXT, attachment_mime TEXT, attachment_size INTEGER,
-          created_at TEXT NOT NULL, is_delivered INTEGER NOT NULL DEFAULT 0)''');
+          created_at TEXT NOT NULL, is_delivered INTEGER NOT NULL DEFAULT 0,
+          reply_to TEXT, edited_at TEXT, deleted_at TEXT, reactions TEXT)''');
         await db.execute('CREATE INDEX messages_conversation_idx ON messages(conversation_id, created_at)');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await db.execute('ALTER TABLE conversations ADD COLUMN partner_avatar_updated_at TEXT');
+        if (oldVersion < 3) {
+          await db.execute('ALTER TABLE conversations ADD COLUMN muted INTEGER NOT NULL DEFAULT 0');
+          await db.execute('ALTER TABLE conversations ADD COLUMN unread INTEGER NOT NULL DEFAULT 0');
+          await db.execute('ALTER TABLE messages ADD COLUMN reply_to TEXT');
+          await db.execute('ALTER TABLE messages ADD COLUMN edited_at TEXT');
+          await db.execute('ALTER TABLE messages ADD COLUMN deleted_at TEXT');
+          await db.execute('ALTER TABLE messages ADD COLUMN reactions TEXT');
+        }
       },
     );
     return _database!;
@@ -38,6 +48,7 @@ class ChatStore {
     final db = await database;
     final batch = db.batch();
     for (final row in rows) {
+      final old = await db.query('conversations', columns: ['muted', 'unread'], where: 'id = ?', whereArgs: [row['conversation_id'].toString()], limit: 1);
       batch.insert('conversations', {
         'id': row['conversation_id'].toString(),
         'partner_id': row['partner_id'].toString(),
@@ -48,6 +59,8 @@ class ChatStore {
         'last_body': row['last_body'],
         'last_attachment_name': row['last_attachment_name'],
         'last_message_at': (row['last_message_at'] ?? DateTime.now().toUtc().toIso8601String()).toString(),
+        'muted': old.isEmpty ? 0 : old.first['muted'],
+        'unread': old.isEmpty ? 0 : old.first['unread'],
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
@@ -75,6 +88,10 @@ class ChatStore {
         'attachment_size': row['attachment_size'],
         'created_at': row['created_at'].toString(),
         'is_delivered': row['is_delivered'] == true || old['is_delivered'] == 1 ? 1 : 0,
+        'reply_to': row['reply_to'] ?? old['reply_to'],
+        'edited_at': row['edited_at'] ?? old['edited_at'],
+        'deleted_at': row['deleted_at'] ?? old['deleted_at'],
+        'reactions': row['reactions'] ?? old['reactions'],
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
@@ -86,8 +103,14 @@ class ChatStore {
 
   Future<void> markDelivered(String id) async => (await database).update('messages', {'is_delivered': 1}, where: 'id = ?', whereArgs: [id]);
 
+  Future<void> updateMessage(String id, Map<String, dynamic> values) async => (await database).update('messages', values, where: 'id = ?', whereArgs: [id]);
+
   Future<void> setLocalAttachment(String id, String path) async =>
       (await database).update('messages', {'attachment_local_path': path}, where: 'id = ?', whereArgs: [id]);
+
+  // Mute/unread are device-local preferences, not server-synchronized state.
+  Future<void> setMuted(String id, bool value) async => (await database).update('conversations', {'muted': value ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
+  Future<void> setUnread(String id, bool value) async => (await database).update('conversations', {'unread': value ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
 
   Future<void> saveOwnMessage(Map<String, dynamic> row) async => cacheMessages(row['conversation_id'].toString(), [row]);
 }

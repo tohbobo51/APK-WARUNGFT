@@ -41,5 +41,57 @@ Deno.serve(async (request: Request) => {
     deleted += ids.length;
     if (ids.length < batchSize) break;
   }
-  return Response.json({ deleted, files, batches_capped: deleted === batchSize * maxBatches });
+
+  // Process sender-requested DM attachment deletion only after removing the private object.
+  const { data: queued, error: queueError } = await supabase
+    .from("dm_storage_deletion_queue")
+    .select("attachment_path")
+    .order("queued_at", { ascending: true })
+    .limit(batchSize);
+  let queuedFiles = 0;
+  if (!queueError && queued?.length) {
+    const paths = [...new Set(queued.map((row) => row.attachment_path).filter((path): path is string => typeof path === "string"))];
+    if (paths.length) {
+      const { error: storageError } = await supabase.storage.from("chat-attachments").remove(paths);
+      if (storageError) return Response.json({ error: "Deleted-message attachment cleanup failed", deleted, files }, { status: 502 });
+      const { error: queueDeleteError } = await supabase.from("dm_storage_deletion_queue").delete().in("attachment_path", paths);
+      if (queueDeleteError) return Response.json({ error: "Deleted-message cleanup queue could not be acknowledged", deleted, files }, { status: 500 });
+      queuedFiles = paths.length;
+    }
+  } else if (queueError && queueError.code !== "42P01" && queueError.code !== "PGRST205") {
+    return Response.json({ error: "Unable to read attachment cleanup queue", deleted, files }, { status: 500 });
+  }
+
+  // Group rows are removed only after their objects are removed. Group file sending is
+  // disabled until a group-specific Storage policy is deployed; text retention is active.
+  let groupDeleted = 0;
+  const { data: settings, error: settingsError } = await supabase
+    .from("group_app_settings")
+    .select("message_retention_days")
+    .eq("singleton", true)
+    .limit(1);
+  if (!settingsError && settings?.length) {
+    const retentionDays = Math.max(1, Math.min(3650, Number(settings[0].message_retention_days) || 30));
+    const cutoff = new Date(Date.now() - retentionDays * 86400000).toISOString();
+    for (let batch = 0; batch < maxBatches; batch++) {
+      const { data: expired, error } = await supabase.from("group_messages")
+        .select("id,attachment_path").lt("created_at", cutoff)
+        .order("created_at", { ascending: true }).limit(batchSize);
+      if (error) return Response.json({ error: "Unable to list expired group messages", deleted, files, groupDeleted }, { status: 500 });
+      if (!expired?.length) break;
+      const paths = [...new Set(expired.map((row) => row.attachment_path).filter((path): path is string => typeof path === "string"))];
+      if (paths.length) {
+        const { error: storageError } = await supabase.storage.from("group-attachments").remove(paths);
+        if (storageError) return Response.json({ error: "Group Storage cleanup failed; rows were retained", deleted, files, groupDeleted }, { status: 502 });
+      }
+      const ids = expired.map((row) => row.id);
+      const { error: deleteError } = await supabase.from("group_messages").delete().in("id", ids);
+      if (deleteError) return Response.json({ error: "Expired group rows could not be removed", deleted, files, groupDeleted }, { status: 500 });
+      groupDeleted += ids.length;
+      if (ids.length < batchSize) break;
+    }
+  } else if (settingsError && settingsError.code !== "42P01" && settingsError.code !== "PGRST205") {
+    return Response.json({ error: "Unable to read group retention settings", deleted, files }, { status: 500 });
+  }
+  return Response.json({ deleted, files, queuedFiles, groupDeleted, batches_capped: deleted === batchSize * maxBatches || groupDeleted === batchSize * maxBatches });
 });
