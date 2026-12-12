@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -255,14 +254,20 @@ class _GroupRoomState extends State<_GroupRoom> {
 
   Future<void> _pickAttachment() async {
     try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
-      if (!mounted || result == null || result.files.isEmpty) return;
-      final file = result.files.first;
-      if (file.size > _mediaLimitBytes) {
+      final files = await FilePicker.pickFiles(type: FileType.any);
+      if (!mounted || files.isEmpty) return;
+      final file = files.first;
+      final size = await file.length();
+      if (!mounted) return;
+      if (size == null) {
+        _toast('Ukuran file tidak dapat dibaca.');
+        return;
+      }
+      if (size > _mediaLimitBytes) {
         _toast('Ukuran maksimal ${(_mediaLimitBytes / (1024 * 1024)).toStringAsFixed(1)} MB.');
         return;
       }
-      setState(() { _attachment = file; _attachmentSize = file.size; });
+      setState(() { _attachment = file; _attachmentSize = size; });
     } catch (_) { _toast('Pemilih file tidak dapat dibuka.'); }
   }
 
@@ -293,8 +298,7 @@ class _GroupRoomState extends State<_GroupRoom> {
       int? size;
       if (_attachment != null) {
         final file = _attachment!;
-        var bytes = file.bytes ?? (file.path == null ? null : await File(file.path!).readAsBytes());
-        if (bytes == null) throw const FormatException('File tidak dapat dibaca.');
+        var bytes = await file.readAsBytes();
         if (bytes.length > _mediaLimitBytes) throw const FormatException('File melebihi batas ukuran grup.');
         name = file.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
         mime = _mimeFor(name);
