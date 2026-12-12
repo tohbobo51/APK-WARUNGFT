@@ -523,9 +523,9 @@ class _DirectChatPageState extends State<DirectChatPage> {
 
   Future<void> _pickFile() async {
     try {
-      final result = await FilePicker.pickFiles(type: FileType.any);
-      if (!mounted || result == null || result.files.isEmpty) return;
-      final file = result.files.first;
+      final files = await FilePicker.pickFiles(type: FileType.any);
+      if (!mounted || files.isEmpty) return;
+      final file = files.first;
       final size = file.size;
       if (size > 10 * 1024 * 1024) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran lampiran maksimal 10 MB.')));
