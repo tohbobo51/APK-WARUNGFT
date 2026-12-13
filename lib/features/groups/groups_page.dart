@@ -292,7 +292,6 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
   String get _id => widget.group['id'].toString();
   String get _myId => widget.client.auth.currentUser!.id;
   bool get _admin => widget.globalAdmin || const ['owner', 'admin', 'moderator'].contains(widget.group['_member_role']);
-  bool get _owner => widget.globalAdmin || widget.group['_member_role'] == 'owner';
   bool get _locked => widget.group['chat_locked'] == true;
   bool get _announcementOnly => widget.group['announcement_only'] == true;
   bool get _canSend => !_locked && (!_announcementOnly || _admin);
@@ -557,7 +556,6 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
           }
         }
         if (data.length > _mediaLimitBytes) throw const FormatException('File melebihi batas ukuran grup.');
-        size = data.length;
       }
       final sent = await sendGroupMessage(
         widget.client,
