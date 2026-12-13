@@ -18,6 +18,7 @@ import '../chat/chat_send.dart';
 import '../chat/chat_store.dart';
 import '../chat/chat_time.dart';
 import '../chat/chat_widgets.dart';
+import '../chat/contact_info.dart';
 import 'group_info.dart';
 
 const _groupGold = chatGold;
@@ -1011,7 +1012,7 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
     final filtered = _messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? m['attachment_name'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList();
     final memberCount = _members.isEmpty ? (widget.group['_member_count'] ?? 0) : _members.length;
 
-    final Widget appBar = _selecting
+    final PreferredSizeWidget appBar = _selecting
         ? AppBar(
             leading: IconButton(icon: const Icon(Icons.close), onPressed: _exitSelection),
             title: Text('${_selected.length} dipilih'),

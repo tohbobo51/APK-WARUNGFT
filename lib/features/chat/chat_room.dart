@@ -133,7 +133,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
 
     _presenceChannel = widget.client.channel('presence-${widget.conversationId}', opts: RealtimeChannelConfig(key: _myId))
       ..onPresenceSync((_) {
-        final states = _presenceChannel?.presenceState() ?? const <String, List<dynamic>>{};
+        final states = Map<String, dynamic>.from(_presenceChannel?.presenceState() ?? const <String, dynamic>{});
         final others = states.keys.where((key) => key != _myId);
         if (mounted) setState(() => _partnerOnline = others.isNotEmpty);
       })
@@ -1039,7 +1039,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
     final avatarPath = widget.partner['avatar_path'] as String?;
     final filtered = _messages.where((m) => _searchQuery.isEmpty || (m['body'] ?? m['attachment_name'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList();
 
-    final Widget appBar = _selecting
+    final PreferredSizeWidget appBar = _selecting
         ? AppBar(
             leading: IconButton(icon: const Icon(Icons.close), onPressed: _exitSelection),
             title: Text('${_selected.length} dipilih'),
