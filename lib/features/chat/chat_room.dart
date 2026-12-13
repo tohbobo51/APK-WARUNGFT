@@ -571,7 +571,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
     final pending = await ChatStore.forUser(_myId).pendingDirect(widget.conversationId);
     if (pending.isEmpty) return;
     var anySent = false;
-    for (final row of pending) {
+    for (final row in pending) {
       final id = row['id'].toString();
       Uint8List? bytes;
       final local = row['attachment_local_path']?.toString();
