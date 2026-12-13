@@ -9,10 +9,12 @@ import 'chat_store.dart';
 import 'chat_time.dart';
 import 'chat_widgets.dart';
 import 'contact_info.dart';
+import 'official_bot_page.dart';
 
 class ChatPage extends StatefulWidget {
-  const ChatPage({required this.client, super.key});
+  const ChatPage({required this.client, required this.onOpenSlots, super.key});
   final SupabaseClient client;
+  final VoidCallback onOpenSlots;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -222,6 +224,18 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _openOfficialBot() async {
+    String displayName = 'teman';
+    try {
+      final row = await widget.client.from('profiles').select('display_name').eq('id', _myId).maybeSingle();
+      displayName = (row?['display_name'] ?? displayName).toString();
+    } catch (_) {}
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => OfficialBotPage(displayName: displayName, onOpenSlots: widget.onOpenSlots),
+    ));
+  }
+
   Future<void> _searchUsers() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -336,16 +350,9 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                 onRefresh: _refresh,
                 child: _error != null
                     ? ListView(children: [const SizedBox(height: 100), Center(child: Text(_error!))])
-                    : _conversations.isEmpty && _requests.isEmpty
-                        ? ListView(children: const [
-                            SizedBox(height: 120),
-                            Icon(Icons.chat_bubble_outline, size: 54, color: chatGold),
-                            SizedBox(height: 14),
-                            Center(child: Text('Belum ada percakapan. Ketuk + untuk mencari username.')),
-                          ])
-                        : ListView.builder(
+                    : ListView.builder(
                             padding: const EdgeInsets.only(bottom: 12),
-                            itemCount: (_searchOpen ? 1 : 0) + _conversations.where((row) => _matchesSearch(row)).length,
+                            itemCount: (_searchOpen ? 1 : 0) + 1 + _conversations.where((row) => _matchesSearch(row)).length,
                             itemBuilder: (context, index) {
                               if (_searchOpen && index == 0) {
                                 return Padding(
@@ -362,8 +369,10 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                                   ),
                                 );
                               }
+                              final botIndex = _searchOpen ? 1 : 0;
+                              if (index == botIndex) return _officialBotTile();
                               final list = _conversations.where((row) => _matchesSearch(row)).toList();
-                              final row = list[_searchOpen ? index - 1 : index];
+                              final row = list[index - botIndex - 1];
                               return _conversationTile(row);
                             },
                           ),
@@ -375,6 +384,19 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           tooltip: 'Cari username',
           child: const Icon(Icons.add),
         ),
+      );
+
+  Widget _officialBotTile() => ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+        leading: const CircleAvatar(radius: 26, backgroundColor: chatGold, child: Icon(Icons.smart_toy_outlined, color: Colors.black)),
+        title: const Row(children: [
+          Flexible(child: Text('Bot Asisten Resmi', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700))),
+          SizedBox(width: 5),
+          Icon(Icons.verified, size: 16, color: chatGold),
+        ]),
+        subtitle: const Text('Chat tetap · disematkan · tidak dapat dihapus', maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: const Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.push_pin, size: 17, color: chatGold), SizedBox(width: 8), Icon(Icons.lock_outline, size: 17)]),
+        onTap: _openOfficialBot,
       );
 
   bool _matchesSearch(Map<String, dynamic> row) {

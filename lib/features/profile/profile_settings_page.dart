@@ -25,6 +25,9 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
   late final TextEditingController _bio;
   late final TextEditingController _freeFireId;
   late final TextEditingController _inGameName;
+  late final TextEditingController _teamName;
+  late final TextEditingController _teamRepresentative;
+  late final TextEditingController _teamId;
   XFile? _photo;
   bool _removePhoto = false;
   bool _busy = false;
@@ -44,6 +47,9 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
     _bio = TextEditingController(text: (widget.profile['bio'] ?? '').toString());
     _freeFireId = TextEditingController(text: (widget.profile['free_fire_id'] ?? '').toString());
     _inGameName = TextEditingController(text: (widget.profile['in_game_name'] ?? '').toString());
+    _teamName = TextEditingController(text: (widget.profile['default_team_name'] ?? '').toString());
+    _teamRepresentative = TextEditingController(text: (widget.profile['default_team_representative'] ?? '').toString());
+    _teamId = TextEditingController(text: (widget.profile['default_team_id'] ?? '').toString());
     if (widget.openAvatarOptions) {
       WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _avatarOptions(); });
     }
@@ -56,6 +62,9 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
     _bio.dispose();
     _freeFireId.dispose();
     _inGameName.dispose();
+    _teamName.dispose();
+    _teamRepresentative.dispose();
+    _teamId.dispose();
     super.dispose();
   }
 
@@ -113,6 +122,10 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
       setState(() => _error = 'ID Free Fire harus berisi 5–20 digit angka.');
       return;
     }
+    if (_teamName.text.trim().length > 60 || _teamRepresentative.text.trim().length > 60 || _teamId.text.trim().length > 30) {
+      setState(() => _error = 'Nama tim/perwakilan maksimal 60 karakter dan ID tim maksimal 30 karakter.');
+      return;
+    }
 
     setState(() { _busy = true; _error = null; });
     final oldAvatarPath = widget.profile['avatar_path'] as String?;
@@ -143,6 +156,9 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
         'bio': _bio.text.trim(),
         'free_fire_id': ffid,
         'in_game_name': _inGameName.text.trim(),
+        'default_team_name': _teamName.text.trim().isEmpty ? null : _teamName.text.trim(),
+        'default_team_representative': _teamRepresentative.text.trim().isEmpty ? null : _teamRepresentative.text.trim(),
+        'default_team_id': _teamId.text.trim().isEmpty ? null : _teamId.text.trim(),
         'avatar_path': newAvatarPath,
         'avatar_updated_at': avatarUpdatedAt,
       }).eq('id', userId);
@@ -221,6 +237,16 @@ class _ProfileSettingsPageState extends State<ProfileSettingsPage> {
         TextField(controller: _freeFireId, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ID Free Fire (opsional)')),
         const SizedBox(height: 14),
         TextField(controller: _inGameName, maxLength: 60, decoration: const InputDecoration(labelText: 'Nama in-game (opsional)')),
+        const SizedBox(height: 18),
+        Text('Data default pendaftaran turnamen', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        const Text('Data ini hanya menjadi isian awal yang bisa Anda ubah saat mendaftar. Data ini tidak mendaftarkan tim secara otomatis.'),
+        const SizedBox(height: 12),
+        TextField(controller: _teamName, maxLength: 60, textCapitalization: TextCapitalization.words, decoration: const InputDecoration(labelText: 'Nama tim (opsional)')),
+        const SizedBox(height: 12),
+        TextField(controller: _teamRepresentative, maxLength: 60, textCapitalization: TextCapitalization.words, decoration: const InputDecoration(labelText: 'Nama perwakilan (opsional)')),
+        const SizedBox(height: 12),
+        TextField(controller: _teamId, maxLength: 30, decoration: const InputDecoration(labelText: 'ID tim (opsional)')),
         if (_error != null) Padding(
           padding: const EdgeInsets.only(top: 12),
           child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),

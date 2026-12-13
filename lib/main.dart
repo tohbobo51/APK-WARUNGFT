@@ -366,7 +366,7 @@ class _HomeShellState extends State<HomeShell> {
   }
   void _profileUpdated(Map<String,dynamic> value) => setState(()=>currentProfile=value);
   @override Widget build(BuildContext context) {
-    final pages = [ChatPage(client:supabase), GroupsPage(client:supabase, role:(currentProfile['role']??'user').toString()), const SlotsPage(), const ScorePage(), ProfilePage(profile:currentProfile, toggleTheme:widget.toggleTheme, isDark:widget.isDark, onProfileUpdated:_profileUpdated)];
+    final pages = [ChatPage(client:supabase, onOpenSlots:()=>setState(()=>selected=2)), GroupsPage(client:supabase, role:(currentProfile['role']??'user').toString()), const SlotsPage(), const ScorePage(), ProfilePage(profile:currentProfile, toggleTheme:widget.toggleTheme, isDark:widget.isDark, onProfileUpdated:_profileUpdated)];
     return Scaffold(body: IndexedStack(index:selected, children:pages), bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.confirmation_number_outlined),label:'Slot'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
   }
 }
@@ -421,6 +421,7 @@ class ProfilePage extends StatelessWidget {
       if ((profile['bio']??'').toString().isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Text(profile['bio'],textAlign:TextAlign.center))),
       if ((profile['free_fire_id']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.sports_esports),title:const Text('ID Free Fire'),subtitle:Text(profile['free_fire_id'])),
       if ((profile['in_game_name']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.tag),title:const Text('Nama in-game'),subtitle:Text(profile['in_game_name'])),
+      if ((profile['default_team_name']??'').toString().isNotEmpty || (profile['default_team_representative']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.groups_2_outlined),title:Text((profile['default_team_name']??'').toString().isEmpty ? 'Data default turnamen' : profile['default_team_name'].toString()),subtitle:Text('Perwakilan: ${(profile['default_team_representative']??'—').toString()}${(profile['default_team_id']??'').toString().isEmpty ? '' : ' · ID: ${profile['default_team_id']}'}')),
       if(badge.isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Chip(label:Text(badge),avatar:const Icon(Icons.verified,size:16),backgroundColor:gold.withValues(alpha:.2)))),
       const SizedBox(height:10),ListTile(leading:const Icon(Icons.manage_accounts_outlined),title:const Text('Pengaturan profil'),subtitle:const Text('Username, ID, bio, nama, dan foto profil'),onTap:()=>_editProfile(context)),
       SwitchListTile(
