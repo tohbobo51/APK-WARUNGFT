@@ -5,7 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-import 'tournament_registration_wizard.dart';
+import 'session_register_page.dart';
 
 const _baseUrl = 'https://hitungpointv2.vercel.app';
 
@@ -66,7 +66,7 @@ class _SlotsPageState extends State<SlotsPage> {
 
   Future<void> _openRegistration(_Tournament tournament) async {
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-      builder: (_) => TournamentRegistrationWizard(client: widget.client, tournamentId: tournament.id, tournamentName: tournament.name, onProfileUpdated: widget.onProfileUpdated),
+      builder: (_) => SessionRegisterPage(client: widget.client, seriesId: tournament.id, seriesName: tournament.name),
     ));
   }
 
@@ -104,7 +104,7 @@ class _SlotsPageState extends State<SlotsPage> {
                               child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                 const Icon(Icons.info_outline),
                                 const SizedBox(width: 12),
-                                Expanded(child: Text('Pilih seri turnamen untuk mengirim permintaan pendaftaran. Kapasitas slot, pembayaran, grup sesi, dan roster resmi belum disinkronkan; pengiriman ini belum menjamin slot diterima.', style: Theme.of(context).textTheme.bodyMedium)),
+                                Expanded(child: Text('Pilih seri turnamen untuk melihat sesi yang dibuka admin, lalu daftarkan tim. Slot baru terkunci setelah admin menerima.', style: Theme.of(context).textTheme.bodyMedium)),
                               ]),
                             ),
                           ),
@@ -114,7 +114,7 @@ class _SlotsPageState extends State<SlotsPage> {
                                 child: ListTile(
                                   leading: const CircleAvatar(child: Icon(Icons.emoji_events_outlined)),
                                   title: Text(tournament.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                                  subtitle: Text('${tournament.matchCount} match tercatat · slot belum ditampilkan'),
+                                  subtitle: Text('${tournament.matchCount} match tercatat · lihat sesi'),
                                   trailing: const Icon(Icons.chevron_right),
                                   onTap: () => _openRegistration(tournament),
                                 ),

@@ -19,6 +19,7 @@ import '../chat/chat_store.dart';
 import '../chat/chat_time.dart';
 import '../chat/chat_widgets.dart';
 import '../chat/contact_info.dart';
+import '../slots/session_actions.dart';
 import 'group_info.dart';
 
 const _groupGold = chatGold;
@@ -1047,6 +1048,14 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
                 key: _keys.putIfAbsent(id, () => GlobalKey()),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   _bubbleFor(_metaFor(row)),
+                  if (row['deleted_at'] == null && (row['message_kind'] == 'bot' || row['sender_id'] == null))
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: SessionActionBar(client: widget.client, messageId: id, groupId: _id),
+                      ),
+                    ),
                   if (_reactionPickerId == id)
                     ReactionPicker(own: _metaFor(row).own, onSelected: (emoji) => _selectReaction(id, emoji)),
                 ]),
