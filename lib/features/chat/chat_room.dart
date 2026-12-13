@@ -52,6 +52,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
   bool _loading = true;
   bool _sending = false;
   bool _syncing = false;
+  bool _syncAgain = false;
   bool _loadingOlder = false;
   bool _hasMoreLocal = true;
   bool _openedOnce = false;
@@ -98,6 +99,13 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
         schema: 'public',
         table: 'direct_messages',
         filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'conversation_id', value: widget.conversationId),
+        callback: (_) => _loadMessages(),
+      )
+      // Tanpa filter: event hapus tidak bisa disaring per percakapan.
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'direct_message_reactions',
         callback: (_) => _loadMessages(),
       )
       ..onPostgresChanges(
@@ -232,7 +240,10 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
   }
 
   Future<void> _loadMessages() async {
-    if (_syncing) return;
+    if (_syncing) {
+      _syncAgain = true;
+      return;
+    }
     _syncing = true;
     final store = ChatStore.forUser(_myId);
     try {
@@ -256,19 +267,29 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
         incoming = List<Map<String, dynamic>>.from(rows);
       }
       _serverIds = incoming.map((m) => m['id'].toString()).toSet();
-      final ids = incoming.map((m) => m['id'].toString()).toList();
-      final counts = <String, Map<String, int>>{};
-      final mine = <String>{};
-      if (ids.isNotEmpty) {
-        try {
-          final reactionRows = await widget.client.from('direct_message_reactions').select('message_id,user_id,emoji').inFilter('message_id', ids);
-          for (final item in List<Map<String, dynamic>>.from(reactionRows as List)) {
-            final mid = item['message_id'].toString();
-            final emoji = item['emoji'].toString();
-            counts.putIfAbsent(mid, () => {})[emoji] = (counts[mid]?[emoji] ?? 0) + 1;
-            if (item['user_id']?.toString() == _myId) mine.add('$mid|$emoji');
-          }
-        } catch (_) {}
+      // Dimuat per percakapan: pesan yang sudah diterima tidak ada lagi di server,
+      // tetapi reaksinya tetap tersimpan.
+      var counts = _reactionCounts;
+      var mine = _myReactions;
+      try {
+        final reactionRows = await widget.client
+            .from('direct_message_reactions')
+            .select('message_id,user_id,emoji')
+            .eq('conversation_id', widget.conversationId)
+            .order('created_at', ascending: false)
+            .limit(1000);
+        final nextCounts = <String, Map<String, int>>{};
+        final nextMine = <String>{};
+        for (final item in List<Map<String, dynamic>>.from(reactionRows as List)) {
+          final mid = item['message_id'].toString();
+          final emoji = item['emoji'].toString();
+          nextCounts.putIfAbsent(mid, () => {})[emoji] = (nextCounts[mid]?[emoji] ?? 0) + 1;
+          if (item['user_id']?.toString() == _myId) nextMine.add('$mid|$emoji');
+        }
+        counts = nextCounts;
+        mine = nextMine;
+      } catch (_) {
+        // Tanpa koneksi: pertahankan reaksi yang sudah tampil.
       }
       await store.cacheMessages(widget.conversationId, incoming);
       for (final message in incoming) {
@@ -330,6 +351,10 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
       }
     } finally {
       _syncing = false;
+      if (_syncAgain && mounted) {
+        _syncAgain = false;
+        unawaited(_loadMessages());
+      }
     }
   }
 
@@ -860,7 +885,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
     try {
       final existing = await widget.client.from('direct_message_reactions').select('emoji').eq('message_id', id).eq('user_id', _myId).eq('emoji', emoji);
       if ((existing as List).isEmpty) {
-        await widget.client.from('direct_message_reactions').insert({'message_id': id, 'user_id': _myId, 'emoji': emoji});
+        await widget.client.from('direct_message_reactions').insert({'message_id': id, 'user_id': _myId, 'emoji': emoji, 'conversation_id': widget.conversationId});
       } else {
         await widget.client.from('direct_message_reactions').delete().eq('message_id', id).eq('user_id', _myId).eq('emoji', emoji);
       }
