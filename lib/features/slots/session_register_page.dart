@@ -72,12 +72,33 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
           SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Simpan sebagai bawaan profil'), value: save, onChanged: (v) => setLocal(() => save = v)),
           const Text('Status awal "Menunggu". Slot baru terkunci setelah admin menerima.', style: TextStyle(fontSize: 12)),
         ])),
-        actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Kirim permintaan'))],
+        actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Lanjut'))],
       )),
     );
     final values = [team.text.trim(), rep.text.trim(), tid.text.trim()];
     team.dispose(); rep.dispose(); tid.dispose();
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    // Tinjau ringkasan sebelum dikirim.
+    final price = session['price_idr'] as num? ?? 0;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Periksa data'),
+        content: Text([
+          'Sesi: ${session['title']}',
+          'Nama tim: ${values[0]}',
+          'Perwakilan: ${values[1]}',
+          if (values[2].isNotEmpty) 'ID tim: ${values[2]}',
+          'Biaya: ${price > 0 ? rupiah(price) : 'Gratis'}',
+          if (save) 'Disimpan sebagai bawaan profil',
+        ].join('\n')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Batal')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Kirim')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
     try {
       final registrationId = await widget.client.rpc('register_for_session', params: {
         'p_session': session['session_id'],

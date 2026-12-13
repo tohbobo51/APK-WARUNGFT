@@ -1135,7 +1135,7 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
                       alignment: Alignment.centerLeft,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: SessionActionBar(client: widget.client, messageId: id, groupId: _id),
+                        child: SessionActionBar(key: ValueKey('actions-$id'), client: widget.client, messageId: id, groupId: _id),
                       ),
                     ),
                   if (_reactionPickerId == id)

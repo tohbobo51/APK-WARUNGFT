@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../chat/chat_time.dart';
 import 'qris_payment.dart';
+import 'session_register_page.dart';
 import 'session_ui.dart';
 
 String _err(Object e) {
@@ -189,6 +190,8 @@ class _SessionActionBarState extends State<SessionActionBar> {
       case 'checkin': _checkin(sid);
       case 'report_result': _report(sid);
       case 'open_reports': _reports(sid);
+      case 'join_waitlist':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SessionRegisterPage(client: widget.client)));
     }
   }
 
@@ -268,6 +271,31 @@ class _RequestsSheetState extends State<_RequestsSheet> {
     }
   }
 
+  Future<void> _close(String status) async {
+    final finished = status == 'finished';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(finished ? 'Selesaikan sesi?' : 'Batalkan sesi?'),
+        content: const Text('Pendaftaran ditutup dan tidak bisa dibuka lagi. Grup ini bisa dipakai untuk sesi baru.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Tidak')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Ya')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.client.rpc('close_session', params: {'p_session': widget.sessionId, 'p_status': status});
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(finished ? 'Sesi diselesaikan' : 'Sesi dibatalkan')));
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_err(e))));
+    }
+  }
+
   static const _labels = {'requested': 'Menunggu', 'waitlisted': 'Cadangan', 'accepted': 'Diterima', 'checked_in': 'Hadir', 'no_show': 'Tidak hadir'};
 
   @override
@@ -296,6 +324,9 @@ class _RequestsSheetState extends State<_RequestsSheet> {
                           ),
                         ]),
                       ),
+                    const Divider(),
+                    ListTile(leading: const Icon(Icons.flag_outlined), title: const Text('Selesaikan sesi'), onTap: () => _close('finished')),
+                    ListTile(leading: const Icon(Icons.block), title: const Text('Batalkan sesi'), onTap: () => _close('cancelled')),
                   ]),
       );
 }
