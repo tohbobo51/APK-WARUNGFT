@@ -24,7 +24,7 @@ dependencies:
   path: ^1.9.1
   cached_network_image: ^3.4.1
   image: ^4.5.4
-  record: ^5.1.2
+  record: ^6.2.1
   just_audio: ^0.9.43
   qr_flutter: ^4.1.0
   share_plus: ^13.3.1
