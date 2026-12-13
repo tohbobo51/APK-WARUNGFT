@@ -134,7 +134,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
     _presenceChannel = widget.client.channel('presence-${widget.conversationId}', opts: RealtimeChannelConfig(key: _myId))
       ..onPresenceSync((_) {
         final states = _presenceChannel?.presenceState();
-        final keys = states is Map ? states.keys : const <dynamic>[];
+        final keys = states is Map ? states.keys.toList() : const <dynamic>[];
         final others = keys.where((key) => key != _myId);
         if (mounted) setState(() => _partnerOnline = others.isNotEmpty);
       })
