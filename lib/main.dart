@@ -1,16 +1,20 @@
+import 'dart:async';
 import 'dart:io';
+
+import 'package:app_links/app_links.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as img;
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'features/app_gate/app_gate.dart';
 import 'features/chat/chat_page.dart';
-import 'features/notifications/push_service.dart';
+import 'features/chat/chat_room.dart';
+import 'features/chat/contact_info.dart';
 import 'features/notifications/crash_reporting.dart';
+import 'features/notifications/push_service.dart';
 import 'features/groups/groups_page.dart';
 import 'features/admin/admin_page.dart';
 import 'features/profile/profile_settings_page.dart';
@@ -18,7 +22,11 @@ import 'features/score/score_page.dart';
 import 'features/slots/slots_page.dart';
 
 final supabase = Supabase.instance.client;
+final rootNavigatorKey = GlobalKey<NavigatorState>();
 const gold = Color(0xFFD9A441);
+
+/// Kode undangan yang diterima lewat App Link sebelum pengguna masuk.
+String? pendingInviteCode;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,7 +34,7 @@ Future<void> main() async {
   final url = dotenv.env['SUPABASE_URL'] ?? '';
   final key = dotenv.env['SUPABASE_ANON_KEY'] ?? '';
   if (url.isEmpty || key.isEmpty) {
-    runApp(const ProviderScope(child: ConfigErrorApp()));
+    runApp(const ConfigErrorApp());
     return;
   }
   await Supabase.initialize(url: url, anonKey: key);
@@ -35,40 +43,39 @@ Future<void> main() async {
   supabase.auth.onAuthStateChange.listen((state) {
     if (state.event == AuthChangeEvent.signedOut) PushService.stop();
   });
-  runApp(const ProviderScope(child: ArenaChatApp()));
+  runApp(const ConfiguredApp());
 }
 
 class ConfigErrorApp extends StatelessWidget {
   const ConfigErrorApp({super.key});
   @override
   Widget build(BuildContext context) => const MaterialApp(
-    home: Scaffold(body: Center(child: Padding(
-      padding: EdgeInsets.all(24),
-      child: Text('Konfigurasi Supabase belum diisi. Periksa file .env.'),
-    ))),
-  );
+        home: Scaffold(body: Center(child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text('Konfigurasi Supabase belum diisi. Periksa file .env.'),
+        ))),
+      );
+}
+class ConfiguredApp extends StatefulWidget {
+  const ConfiguredApp({super.key});
+  State<ConfiguredApp> createState() => _ConfiguredAppState();
 }
 
-class ArenaChatApp extends StatefulWidget {
-  const ArenaChatApp({super.key});
-  @override
-  State<ArenaChatApp> createState() => _ArenaChatAppState();
-}
-
-class _ArenaChatAppState extends State<ArenaChatApp> {
+class _ConfiguredAppState extends State<ConfiguredApp> {
   ThemeMode mode = ThemeMode.dark;
   void toggleTheme() => setState(() => mode = mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Chat WarungFT',
-    scaffoldMessengerKey: pushMessengerKey,
-    debugShowCheckedModeBanner: false,
-    themeMode: mode,
-    theme: _theme(Brightness.light),
-    darkTheme: _theme(Brightness.dark),
-    home: AuthGate(toggleTheme: toggleTheme, isDark: mode == ThemeMode.dark),
-  );
+        title: 'Chat WarungFT',
+        navigatorKey: rootNavigatorKey,
+        scaffoldMessengerKey: pushMessengerKey,
+        debugShowCheckedModeBanner: false,
+        themeMode: mode,
+        theme: _theme(Brightness.light),
+        darkTheme: _theme(Brightness.dark),
+        home: AuthGate(toggleTheme: toggleTheme, isDark: mode == ThemeMode.dark),
+      );
 
   ThemeData _theme(Brightness brightness) {
     final dark = brightness == Brightness.dark;
@@ -84,6 +91,85 @@ class _ArenaChatAppState extends State<ArenaChatApp> {
         backgroundColor: gold, foregroundColor: Colors.black, minimumSize: const Size.fromHeight(50),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)))),
     );
+  }
+}
+
+/// Membuka chat terkait dari payload notifikasi (type & chat_id).
+Future<void> openChatFromPayload(Map<String, dynamic> data) async {
+  final type = data['type']?.toString();
+  final chatId = data['chat_id']?.toString();
+  if (type == null || chatId == null) return;
+  final me = supabase.auth.currentUser?.id;
+  if (me == null) return;
+  final navigator = rootNavigatorKey.currentState;
+  if (navigator == null) return;
+  try {
+    if (type == 'direct') {
+      final conv = await supabase.from('direct_conversations').select('id,user_a,user_b').eq('id', chatId).maybeSingle();
+      if (conv == null) return;
+      final userA = conv['user_a'].toString();
+      final userB = conv['user_b'].toString();
+      // Hanya anggota chat yang boleh membuka percakapan ini.
+      if (userA != me && userB != me) return;
+      final partnerId = userA == me ? userB : userA;
+      final profile = await supabase.from('profiles').select('id,username,display_name,avatar_path,avatar_updated_at').eq('id', partnerId).maybeSingle();
+      if (profile == null) return;
+      navigator.push(MaterialPageRoute<void>(
+        builder: (_) => DirectChatPage(client: supabase, conversationId: chatId, partner: Map<String, dynamic>.from(profile)),
+      ));
+    } else if (type == 'group') {
+      final group = await supabase.from('chat_groups').select('id,name,description,photo_path,visibility,created_by,created_at,archived_at,chat_locked,lock_at,unlock_at,announcement_only,join_approval_required,slow_mode_seconds').eq('id', chatId).maybeSingle();
+      if (group == null) return;
+      final membership = await supabase.from('group_memberships').select('member_role').eq('group_id', chatId).eq('user_id', me).maybeSingle();
+      if (membership == null) return; // bukan anggota grup
+      group['_member_role'] = membership['member_role'];
+      navigator.push(MaterialPageRoute<void>(
+        builder: (_) => GroupRoom(client: supabase, group: Map<String, dynamic>.from(group), globalAdmin: false),
+      ));
+    }
+  } catch (_) {}
+}
+
+/// Menangani tautan undangan https://hitungpointv2.vercel.app/g/CODE.
+Future<void> handleInviteLink(Uri? uri) async {
+  if (uri == null) return;
+  if (uri.host != 'hitungpointv2.vercel.app') return;
+  final segments = uri.pathSegments;
+  if (segments.length < 2 || segments.first != 'g') return;
+  final code = segments[1].split('?').first;
+  if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(code)) return;
+  if (supabase.auth.currentUser == null) {
+    pendingInviteCode = code;
+    return;
+  }
+  await joinInviteCode(code);
+}
+
+Future<void> joinInviteCode(String code) async {
+  final context = rootNavigatorKey.currentContext;
+  if (context == null) return;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Bergabung ke grup'),
+      content: const Text('Tautan ini mengundang Anda bergabung ke grup di Chat WarungFT. Lanjutkan?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Batal')),
+        FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Gabung')),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  try {
+    final result = await supabase.rpc('join_group_by_invite', params: {'p_token': code});
+    if (!rootNavigatorKey.currentContext!.mounted) return;
+    ScaffoldMessenger.of(rootNavigatorKey.currentContext!).showSnackBar(SnackBar(
+      content: Text(result == 'request' ? 'Permintaan bergabung dikirim; menunggu persetujuan admin.' : 'Berhasil bergabung ke grup.'),
+    ));
+  } catch (_) {
+    final ctx = rootNavigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('Undangan tidak valid atau sudah kedaluwarsa.')));
   }
 }
 
@@ -215,7 +301,7 @@ class _ProfileSetupState extends State<ProfileSetup> {
       setState(() => error = e.code == '23505' ? 'Username sudah dipakai. Pilih username lain.' : 'Profil gagal disimpan. Periksa koneksi dan kebijakan server.');
     } on FormatException catch (e) { setState(() => error = e.message); }
     catch (_) { setState(() => error = 'Profil gagal disimpan. Periksa koneksi dan konfigurasi foto profil.'); }
-    finally { if (mounted) setState(() => busy=false); }
+    finally { if (mounted) setState(() =>busy=false); }
   }
   @override
   void dispose() { username.dispose(); displayName.dispose(); bio.dispose(); freeFireId.dispose(); inGameName.dispose(); super.dispose(); }
@@ -242,7 +328,38 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int selected=0;
   late Map<String,dynamic> currentProfile;
-  @override void initState() { super.initState(); currentProfile=Map<String,dynamic>.from(widget.profile); PushService.start(supabase); }
+  StreamSubscription<Uri>? _appLinksSub;
+
+  @override void initState() {
+    super.initState();
+    currentProfile=Map<String,dynamic>.from(widget.profile);
+    PushService.start(supabase);
+    PushService.openHandler = (message) => openChatFromPayload(message.data);
+    final launch = PushService.consumeLaunchMessage();
+    if (launch != null) openChatFromPayload(launch.data);
+    _initAppLinks();
+    if (pendingInviteCode != null) {
+      final code = pendingInviteCode;
+      pendingInviteCode = null;
+      Timer(const Duration(milliseconds: 600), () => joinInviteCode(code!));
+    }
+  }
+
+  Future<void> _initAppLinks() async {
+    final appLinks = AppLinks();
+    try {
+      final initial = await appLinks.getInitialLink();
+      if (initial != null) handleInviteLink(initial);
+    } catch (_) {}
+    _appLinksSub = appLinks.uriLinkStream.listen(handleInviteLink);
+  }
+
+  @override
+  void dispose() {
+    _appLinksSub?.cancel();
+    super.dispose();
+  }
+
   @override void didUpdateWidget(covariant HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.profile != widget.profile) currentProfile=Map<String,dynamic>.from(widget.profile);
@@ -284,6 +401,16 @@ class ProfilePage extends StatelessWidget {
       if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Penghapusan gagal. Periksa koneksi lalu coba lagi.')));
     }
   }
+  Future<void> _togglePresenceHidden(BuildContext context, bool value) async {
+    try {
+      await supabase.from('profiles').update({'presence_hidden': value}).eq('id', supabase.auth.currentUser!.id);
+      onProfileUpdated({...profile, 'presence_hidden': value});
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Fitur ini membutuhkan migrasi basis data terbaru.')));
+      }
+    }
+  }
   @override Widget build(BuildContext context) {
     final role=(profile['role']??'user').toString();
     final badge=role=='owner'?'OWNER':role=='admin'?'ADMIN':'';
@@ -296,12 +423,19 @@ class ProfilePage extends StatelessWidget {
       if ((profile['in_game_name']??'').toString().isNotEmpty) ListTile(leading:const Icon(Icons.tag),title:const Text('Nama in-game'),subtitle:Text(profile['in_game_name'])),
       if(badge.isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Center(child:Chip(label:Text(badge),avatar:const Icon(Icons.verified,size:16),backgroundColor:gold.withValues(alpha:.2)))),
       const SizedBox(height:10),ListTile(leading:const Icon(Icons.manage_accounts_outlined),title:const Text('Pengaturan profil'),subtitle:const Text('Username, ID, bio, nama, dan foto profil'),onTap:()=>_editProfile(context)),
+      SwitchListTile(
+        secondary: Icon((profile['presence_hidden'] ?? false) == true ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+        title: const Text('Sembunyikan status online'),
+        subtitle: const Text('Sembunyikan status "online" dan "sedang mengetik" Anda dari orang lain'),
+        value: (profile['presence_hidden'] ?? false) == true,
+        onChanged: (value) => _togglePresenceHidden(context, value),
+      ),
+      ListTile(leading:const Icon(Icons.block_outlined),title:const Text('Kontak diblokir'),subtitle:const Text('Kelola daftar kontak yang Anda blokir'),onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>BlockedContactsPage(client:supabase)))),
       ListTile(leading:Icon(role=='owner' || role=='admin' ? Icons.admin_panel_settings_outlined : Icons.campaign_outlined),title:Text(role=='owner' || role=='admin' ? 'Administrasi WarungFT' : 'Pengumuman resmi'),subtitle:Text(role=='owner' || role=='admin' ? 'Pengumuman dan pengaturan aplikasi' : 'Informasi dari WarungFT'),onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AdminPage(client:supabase,role:role)))),
       const SizedBox(height:24),ListTile(leading:Icon(isDark?Icons.light_mode:Icons.dark_mode),title:const Text('Tema terang/gelap'),trailing:Switch(value:isDark,onChanged:(_)=>toggleTheme())),
       const Divider(),ListTile(leading:const Icon(Icons.logout),title:const Text('Keluar dari perangkat ini'),onTap:() async { await PushService.removeFromServer(supabase); await supabase.auth.signOut(); }),
-      ListTile(leading:const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:() async { await PushService.removeFromServer(supabase, allDevices:true); await supabase.auth.signOut(scope:SignOutScope.global); }),
-      ListTile(leading:const Icon(Icons.delete_forever,color:Colors.red),title:const Text('Hapus akun',style:TextStyle(color:Colors.red)),onTap:()=>_deleteAccount(context)),
-      const Padding(padding:EdgeInsets.only(top:20),child:Text('Tahap 1 • Chat WarungFT',textAlign:TextAlign.center)),
+      ListTile(leading: const Icon(Icons.devices),title:const Text('Keluar dari semua perangkat'),onTap:() async { await PushService.removeFromServer(supabase, allDevices:true); await supabase.auth.signOut(scope:SignOutScope.global); }),
+      ListTile(leading: const Icon(Icons.delete_forever,color:Colors.red),title:const Text('Hapus akun',style:TextStyle(color:Colors.red)),onTap:()=>_deleteAccount(context)),
     ]));
   }
 }
