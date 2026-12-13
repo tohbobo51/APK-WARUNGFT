@@ -275,6 +275,7 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
   String? _replyExcerpt;
   bool _selecting = false;
   final Set<String> _selected = {};
+  String? _reactionPickerId;
   String? _highlightId;
   bool _typingIncoming = false;
   bool _recording = false;
@@ -701,12 +702,11 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
   // ------------------------------------------------------- message actions
 
   void _enterSelection(String id) {
-    setState(() { _selecting = true; _selected..clear()..add(id); });
-    _openActionSheetFor(id);
+    setState(() { _selecting = true; _selected..clear()..add(id); _reactionPickerId = id; });
   }
 
   void _exitSelection() {
-    if (mounted) setState(() { _selecting = false; _selected.clear(); });
+    if (mounted) setState(() { _selecting = false; _selected.clear(); _reactionPickerId = null; });
   }
 
   Map<String, dynamic>? _rowOf(String id) {
@@ -718,61 +718,27 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
 
   String _bodyOf(String id) => _rowOf(id)?['body']?.toString() ?? '';
 
-  Future<void> _openActionSheetFor(String id) async {
+  Future<void> _selectReaction(String id, String emoji) async {
+    setState(() => _reactionPickerId = null);
+    await _toggleReaction(id, emoji);
+  }
+
+  Future<void> _showMessageInfo(String id) async {
     final row = _rowOf(id);
-    if (row == null) { _exitSelection(); return; }
-    final own = row['sender_id']?.toString() == _myId;
-    final result = await showMessageActionsSheet(
-      context,
-      own: own,
-      hasText: _selected.any((sel) => _bodyOf(sel).isNotEmpty),
-      canPin: _admin && _selected.length == 1,
-      canEdit: false,
-    );
-    if (result == null) {
-      if (_selected.length == 1) _exitSelection();
-      return;
-    }
-    if (result.emoji != null) {
-      await _toggleReaction(id, result.emoji!);
-      _exitSelection();
-      return;
-    }
-    switch (result.action) {
-      case MessageSheetAction.reply:
-        _startReply(id);
-        _exitSelection();
-        break;
-      case MessageSheetAction.star:
-        final anyUnstarred = _selected.any((sel) => _rowOf(sel)?['starred'] != 1);
-        await ChatStore.forUser(_myId).setStarred(_selected.toList(), anyUnstarred);
-        await _loadLocalOnly();
-        _toast(anyUnstarred ? 'Pesan ditambahkan ke bintang' : 'Bintang dihapus');
-        _exitSelection();
-        break;
-      case MessageSheetAction.copy:
-        final bodies = _selected.map(_bodyOf).where((text) => text.isNotEmpty).join('\n');
-        if (bodies.isNotEmpty) copyText(context, bodies);
-        _exitSelection();
-        break;
-      case MessageSheetAction.pin:
-        await _togglePin(id);
-        _exitSelection();
-        break;
-      case MessageSheetAction.forward:
-        await _forwardSelected();
-        _exitSelection();
-        break;
-      case MessageSheetAction.delete:
-        await _deleteSelected();
-        break;
-      case MessageSheetAction.edit:
-      case MessageSheetAction.info:
-        _exitSelection();
-        break;
-      case null:
-        _exitSelection();
-    }
+    if (row == null) return;
+    final sender = _memberLabels[row['sender_id']?.toString()] ?? 'Bot / sistem';
+    final sentAt = row['created_at']?.toString() ?? 'Tidak diketahui';
+    await showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Info pesan'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Pengirim: $sender'),
+        const SizedBox(height: 8),
+        Text('Waktu: $sentAt'),
+        const SizedBox(height: 8),
+        Text('ID: $id'),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Tutup'))],
+    ));
   }
 
   void _startReply(String id) {
@@ -995,6 +961,27 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
               }),
               IconButton(tooltip: 'Teruskan', icon: const Icon(Icons.shortcut), onPressed: () async { await _forwardSelected(); _exitSelection(); }),
               IconButton(tooltip: 'Hapus', icon: const Icon(Icons.delete_outline), onPressed: _deleteSelected),
+              PopupMenuButton<String>(
+                onSelected: (value) async {
+                  final id = _selected.length == 1 ? _selected.first : null;
+                  if (value == 'copy') {
+                    final bodies = _selected.map(_bodyOf).where((text) => text.isNotEmpty).join('\n');
+                    if (bodies.isNotEmpty) copyText(context, bodies);
+                    _exitSelection();
+                  } else if (value == 'info' && id != null) {
+                    _exitSelection();
+                    await _showMessageInfo(id);
+                  } else if (value == 'pin' && id != null && _admin) {
+                    await _togglePin(id);
+                    _exitSelection();
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'copy', child: Text('Salin')),
+                  if (_selected.length == 1) const PopupMenuItem(value: 'info', child: Text('Info pesan')),
+                  if (_admin && _selected.length == 1) const PopupMenuItem(value: 'pin', child: Text('Sematkan / lepas sematan')),
+                ],
+              ),
             ],
           )
         : AppBar(
@@ -1058,7 +1045,11 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
               if (beginsDay) DateChip(row['created_at']),
               KeyedSubtree(
                 key: _keys.putIfAbsent(id, () => GlobalKey()),
-                child: _bubbleFor(_metaFor(row)),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  _bubbleFor(_metaFor(row)),
+                  if (_reactionPickerId == id)
+                    ReactionPicker(own: _metaFor(row).own, onSelected: (emoji) => _selectReaction(id, emoji)),
+                ]),
               ),
             ]);
           },
@@ -1135,6 +1126,7 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
           setState(() {
             if (_selected.contains(meta.id)) {
               _selected.remove(meta.id);
+              _reactionPickerId = null;
               if (_selected.isEmpty) _selecting = false;
             } else {
               _selected.add(meta.id);
@@ -1148,8 +1140,10 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
           setState(() {
             if (_selected.contains(meta.id)) {
               _selected.remove(meta.id);
+              _reactionPickerId = null;
             } else {
               _selected.add(meta.id);
+              _reactionPickerId = meta.id;
             }
           });
         } else {

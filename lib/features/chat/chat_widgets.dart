@@ -180,6 +180,40 @@ class ReactionChips extends StatelessWidget {
   }
 }
 
+const kReactionEmojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+/// Compact reaction-only picker shown directly below a long-pressed message.
+class ReactionPicker extends StatelessWidget {
+  const ReactionPicker({required this.own, required this.onSelected, super.key});
+
+  final bool own;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) => Align(
+        alignment: own ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          margin: EdgeInsets.only(top: 4, left: own ? 0 : 8, right: own ? 8 : 0),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .18), blurRadius: 8, offset: const Offset(0, 3))],
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            for (final emoji in kReactionEmojis)
+              InkWell(
+                borderRadius: BorderRadius.circular(24),
+                onTap: () => onSelected(emoji),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 8),
+                  child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                ),
+              ),
+          ]),
+        ),
+      );
+}
+
 /// One WhatsApp-style message bubble. All behavior is injected.
 class ChatBubble extends StatelessWidget {
   const ChatBubble({
@@ -685,88 +719,6 @@ class _VoiceBubbleState extends State<VoiceBubble> {
     final s = remaining.inSeconds % 60;
     return '${two(m)}:${two(s)}';
   }
-}
-
-enum MessageSheetAction { reply, forward, star, copy, info, edit, pin, delete }
-
-class MessageSheetResult {
-  const MessageSheetResult({this.emoji, this.action});
-  final String? emoji;
-  final MessageSheetAction? action;
-}
-
-const kReactionEmojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
-
-/// WhatsApp-style long-press sheet: emoji row on top, actions below.
-Future<MessageSheetResult?> showMessageActionsSheet(
-  BuildContext context, {
-  required bool own,
-  required bool hasText,
-  required bool canPin,
-  required bool canEdit,
-}) {
-  return showModalBottomSheet<MessageSheetResult>(
-    context: context,
-    showDragHandle: true,
-    builder: (sheetContext) => SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-            for (final emoji in kReactionEmojis)
-              GestureDetector(
-                onTap: () => Navigator.pop(sheetContext, MessageSheetResult(emoji: emoji)),
-                child: Padding(padding: const EdgeInsets.all(6), child: Text(emoji, style: const TextStyle(fontSize: 26))),
-              ),
-          ]),
-        ),
-        ListTile(
-          leading: const Icon(Icons.reply),
-          title: const Text('Balas'),
-          onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.reply)),
-        ),
-        ListTile(
-          leading: const Icon(Icons.shortcut),
-          title: const Text('Teruskan'),
-          onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.forward)),
-        ),
-        ListTile(
-          leading: const Icon(Icons.star_border),
-          title: const Text('Bintangi'),
-          onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.star)),
-        ),
-        if (hasText)
-          ListTile(
-            leading: const Icon(Icons.copy),
-            title: const Text('Salin'),
-            onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.copy)),
-          ),
-        if (canPin)
-          ListTile(
-            leading: const Icon(Icons.push_pin_outlined),
-            title: const Text('Sematkan'),
-            onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.pin)),
-          ),
-        if (own && canEdit)
-          ListTile(
-            leading: const Icon(Icons.edit_outlined),
-            title: const Text('Edit'),
-            onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.edit)),
-          ),
-        if (own)
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: const Text('Info pesan'),
-            onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.info)),
-          ),
-        ListTile(
-          leading: const Icon(Icons.delete_outline),
-          title: const Text('Hapus'),
-          onTap: () => Navigator.pop(sheetContext, const MessageSheetResult(action: MessageSheetAction.delete)),
-        ),
-      ]),
-    ),
-  );
 }
 
 /// Bottom sheet offering the two deletion scopes.

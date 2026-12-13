@@ -47,6 +47,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
   String? _replyExcerpt;
   bool _selecting = false;
   final Set<String> _selected = {};
+  String? _reactionPickerId;
   String? _highlightId;
   bool _loading = true;
   bool _sending = false;
@@ -692,82 +693,20 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
       _selected
         ..clear()
         ..add(id);
+      _reactionPickerId = id;
     });
-    _openActionSheetFor(id);
   }
 
-  Future<void> _openActionSheetFor(String id) async {
-    if (_messages.isEmpty) {
-      _exitSelection();
-      return;
-    }
-    final row = _metaRow(id);
-    if (row == null) {
-      _exitSelection();
-      return;
-    }
-    final meta = _metaFor(row);
-    final result = await showMessageActionsSheet(
-      context,
-      own: meta.own,
-      hasText: _selected.any((sel) => (_bodyOf(sel)).isNotEmpty),
-      canPin: _selected.length == 1,
-      canEdit: _selected.length == 1 && (_bodyOf(id).isNotEmpty),
-    );
-    if (result == null) {
-      if (_selected.length == 1) _exitSelection();
-      return;
-    }
-    if (result.emoji != null) {
-      await _toggleReaction(id, result.emoji!);
-      _exitSelection();
-      return;
-    }
-    switch (result.action) {
-      case MessageSheetAction.reply:
-        _startReply(id);
-        _exitSelection();
-        break;
-      case MessageSheetAction.star:
-        await _starSelected();
-        _exitSelection();
-        break;
-      case MessageSheetAction.copy:
-        final bodies = _selected.map(_bodyOf).where((text) => text.isNotEmpty).join('\n');
-        if (bodies.isNotEmpty) copyText(context, bodies);
-        _exitSelection();
-        break;
-      case MessageSheetAction.pin:
-        await _pinMessage(id);
-        _exitSelection();
-        break;
-      case MessageSheetAction.edit:
-        await _editMessage(id);
-        _exitSelection();
-        break;
-      case MessageSheetAction.info:
-        _exitSelection();
-        if (!mounted) return;
-        await Navigator.of(context).push(MaterialPageRoute<void>(
-          builder: (_) => MessageInfoPage(client: widget.client, conversationId: widget.conversationId, partnerName: _partnerName, messageId: id),
-        ));
-        break;
-      case MessageSheetAction.forward:
-        await _forwardSelected();
-        _exitSelection();
-        break;
-      case MessageSheetAction.delete:
-        await _deleteSelected();
-        break;
-      case null:
-        _exitSelection();
-    }
+  Future<void> _selectReaction(String id, String emoji) async {
+    setState(() => _reactionPickerId = null);
+    await _toggleReaction(id, emoji);
   }
 
   void _exitSelection() {
     if (mounted) setState(() {
       _selecting = false;
       _selected.clear();
+      _reactionPickerId = null;
     });
   }
 
@@ -1083,12 +1022,16 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
                   } else if (value == 'edit' && id != null) {
                     await _editMessage(id);
                     _exitSelection();
+                  } else if (value == 'pin' && id != null) {
+                    await _pinMessage(id);
+                    _exitSelection();
                   }
                 },
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'copy', child: Text('Salin')),
                   if (_selected.length == 1) const PopupMenuItem(value: 'info', child: Text('Info pesan')),
                   if (_selected.length == 1) const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                  if (_selected.length == 1) const PopupMenuItem(value: 'pin', child: Text('Sematkan / lepas sematan')),
                 ],
               ),
             ],
@@ -1198,7 +1141,11 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
                           if (beginsDay) DateChip(row['created_at']),
                           KeyedSubtree(
                             key: _keys.putIfAbsent(id, () => GlobalKey()),
-                            child: _bubbleFor(_metaFor(row)),
+                            child: Column(mainAxisSize: MainAxisSize.min, children: [
+                              _bubbleFor(_metaFor(row)),
+                              if (_reactionPickerId == id)
+                                ReactionPicker(own: _metaFor(row).own, onSelected: (emoji) => _selectReaction(id, emoji)),
+                            ]),
                           ),
                         ]);
                       },
@@ -1321,11 +1268,12 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
       onTap: () {
         if (_selecting) {
           setState(() {
-            if (_selected.contains(meta.id)) {
-              _selected.remove(meta.id);
-              if (_selected.isEmpty) _selecting = false;
-            } else {
-              _selected.add(meta.id);
+              if (_selected.contains(meta.id)) {
+                _selected.remove(meta.id);
+                _reactionPickerId = null;
+                if (_selected.isEmpty) _selecting = false;
+              } else {
+                _selected.add(meta.id);
             }
           });
         }
@@ -1336,8 +1284,10 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
           setState(() {
             if (_selected.contains(meta.id)) {
               _selected.remove(meta.id);
+              _reactionPickerId = null;
             } else {
               _selected.add(meta.id);
+              _reactionPickerId = meta.id;
             }
           });
         } else {
