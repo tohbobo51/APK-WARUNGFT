@@ -55,7 +55,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
   bool _syncAgain = false;
   bool _loadingOlder = false;
   bool _hasMoreLocal = true;
-  bool _openedOnce = false;
+  final Set<String> _markedRead = {};
   int _visibleMessageCount = 50;
   String _requestStatus = 'accepted';
   bool _incomingRequest = false;
@@ -109,11 +109,11 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
         callback: (_) => _loadMessages(),
       )
       ..onPostgresChanges(
-        event: PostgresChangeEvent.update,
+        event: PostgresChangeEvent.all,
         schema: 'public',
         table: 'message_receipts',
         filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'sender_id', value: _myId),
-        callback: (_) => _loadReceipts(),
+        callback: (_) => _loadMessages(),
       )
       ..subscribe((status, _) {
         if (!mounted) return;
@@ -336,10 +336,7 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
         _myReactions = mine;
         _loading = false;
       });
-      if (!_openedOnce) {
-        _openedOnce = true;
-        await _markOpened(store);
-      }
+      await _markOpened(store);
     } catch (_) {
       final cached = await store.messagesPage(widget.conversationId, limit: _visibleMessageCount);
       if (mounted) {
@@ -375,11 +372,19 @@ class _DirectChatPageState extends State<DirectChatPage> with WidgetsBindingObse
 
   /// Mark the conversation read only once the chat screen is actually opened.
   Future<void> _markOpened(ChatStore store) async {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (!mounted || (lifecycle != null && lifecycle != AppLifecycleState.resumed)) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     await store.setLastRead(widget.conversationId, DateTime.now());
-    final partnerIds = _messages.where((row) => row['sender_id']?.toString() != _myId).map((row) => row['id'].toString()).toList();
+    final partnerIds = _messages
+        .where((row) => row['sender_id']?.toString() != _myId)
+        .map((row) => row['id'].toString())
+        .where((id) => !_markedRead.contains(id))
+        .toList();
     if (partnerIds.isEmpty) return;
     try {
       await widget.client.rpc('mark_direct_chat_read', params: {'p_conversation': widget.conversationId, 'p_messages': partnerIds});
+      _markedRead.addAll(partnerIds);
     } catch (_) {
       // Requires the receipts migration; ignore until it is applied.
     }

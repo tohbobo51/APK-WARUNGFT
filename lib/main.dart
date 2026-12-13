@@ -347,10 +347,7 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _initAppLinks() async {
     final appLinks = AppLinks();
-    try {
-      final initial = await appLinks.getInitialLink();
-      if (initial != null) handleInviteLink(initial);
-    } catch (_) {}
+    // Stream ini juga mengirim tautan yang dipakai untuk membuka aplikasi.
     _appLinksSub = appLinks.uriLinkStream.listen(handleInviteLink);
   }
 

@@ -20,6 +20,7 @@ import '../chat/chat_time.dart';
 import '../chat/chat_widgets.dart';
 import '../chat/contact_info.dart';
 import '../slots/session_actions.dart';
+import '../slots/session_create_page.dart';
 import 'group_info.dart';
 
 const _groupGold = chatGold;
@@ -315,6 +316,20 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
         filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'group_id', value: _id),
         callback: (_) => _load(),
       )
+      // Tanpa filter: tabel reaksi tidak menyimpan id grup.
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'group_message_reactions',
+        callback: (_) => _load(),
+      )
+      ..onPostgresChanges(
+        event: PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'message_receipts',
+        filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'sender_id', value: _myId),
+        callback: (_) => _load(),
+      )
       ..subscribe((status, _) {
         if (!mounted) return;
         if (status == RealtimeSubscribeStatus.subscribed) {
@@ -399,7 +414,28 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
     return url;
   }
 
+  bool _refreshing = false;
+  bool _refreshAgain = false;
+
   Future<void> _load() async {
+    if (!mounted) return;
+    if (_refreshing) {
+      _refreshAgain = true;
+      return;
+    }
+    _refreshing = true;
+    try {
+      await _loadOnce();
+    } finally {
+      _refreshing = false;
+      if (_refreshAgain) {
+        _refreshAgain = false;
+        unawaited(_load());
+      }
+    }
+  }
+
+  Future<void> _loadOnce() async {
     final store = ChatStore.forUser(_myId);
     try {
       List<Map<String, dynamic>> remote;
@@ -415,9 +451,12 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
       final pinRows = await widget.client.from('group_pins').select('message_id').eq('group_id', _id);
       final members = List<Map<String, dynamic>>.from(memberRows as List);
       await store.markGroupRead(_id, DateTime.now());
-      try {
-        await widget.client.rpc('mark_group_chat_read', params: {'p_group': _id});
-      } catch (_) {}
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (mounted && (lifecycle == null || lifecycle == AppLifecycleState.resumed) && (ModalRoute.of(context)?.isCurrent ?? true)) {
+        try {
+          await widget.client.rpc('mark_group_chat_read', params: {'p_group': _id});
+        } catch (_) {}
+      }
       final local = await store.groupMessagesPage(_id, limit: _visibleMessageCount);
       final labels = <String, String>{for (final member in members) member['user_id'].toString(): (member['display_name'] ?? member['username'] ?? 'Anggota').toString()};
       final ids = local.map((m) => m['id'].toString()).toList();
@@ -727,19 +766,54 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
   Future<void> _showMessageInfo(String id) async {
     final row = _rowOf(id);
     if (row == null) return;
-    final sender = _memberLabels[row['sender_id']?.toString()] ?? 'Bot / sistem';
-    final sentAt = row['created_at']?.toString() ?? 'Tidak diketahui';
-    await showDialog<void>(context: context, builder: (context) => AlertDialog(
-      title: const Text('Info pesan'),
-      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('Pengirim: $sender'),
-        const SizedBox(height: 8),
-        Text('Waktu: $sentAt'),
-        const SizedBox(height: 8),
-        Text('ID: $id'),
-      ]),
-      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Tutup'))],
-    ));
+    final senderId = row['sender_id']?.toString();
+    final sender = senderId == _myId ? 'Anda' : (_memberLabels[senderId] ?? 'Bot / sistem');
+    final sentAt = row['created_at'];
+    var receipts = _receipts[id] ?? const <Map<String, dynamic>>[];
+    if (senderId == _myId) {
+      try {
+        final rows = await widget.client.rpc('list_group_receipts', params: {'p_group': _id});
+        receipts = List<Map<String, dynamic>>.from(rows as List).where((r) => r['message_id'].toString() == id).toList();
+      } catch (_) {
+        // Tanpa koneksi: pakai data terakhir.
+      }
+    }
+    if (!mounted) return;
+    String when(dynamic value) => '${ChatTime.dayLabel(value)}, ${ChatTime.clock(value)}';
+    String name(dynamic userId) => _memberLabels[userId?.toString()] ?? 'Anggota';
+    final read = receipts.where((r) => r['read_at'] != null).toList();
+    final delivered = receipts.where((r) => r['read_at'] == null).toList();
+    final seen = receipts.map((r) => r['recipient_id']?.toString()).toSet();
+    final waiting = _memberLabels.keys.where((uid) => uid != _myId && !seen.contains(uid)).toList();
+
+    List<Widget> section(String title, IconData icon, Color? color, List<String> lines) => [
+          const SizedBox(height: 14),
+          Row(children: [Icon(icon, size: 18, color: color), const SizedBox(width: 6), Text(title, style: const TextStyle(fontWeight: FontWeight.w700))]),
+          const SizedBox(height: 4),
+          if (lines.isEmpty) const Text('Belum ada'),
+          for (final line in lines) Padding(padding: const EdgeInsets.only(bottom: 3), child: Text(line)),
+        ];
+
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Info pesan'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Pengirim: $sender'),
+            Text('Dikirim: ${when(sentAt)}'),
+            if (senderId == _myId) ...[
+              ...section('Dibaca oleh', Icons.done_all, Colors.lightBlue, [for (final r in read) '${name(r['recipient_id'])} · ${when(r['read_at'])}']),
+              ...section('Tersampaikan ke', Icons.done_all, null, [
+                for (final r in delivered) '${name(r['recipient_id'])}${r['delivered_at'] == null ? '' : ' · ${when(r['delivered_at'])}'}',
+              ]),
+              ...section('Belum membuka', Icons.done, null, [for (final uid in waiting) name(uid)]),
+            ],
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Tutup'))],
+      ),
+    );
   }
 
   void _startReply(String id) {
@@ -1011,12 +1085,20 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
               PopupMenuButton<String>(
                 onSelected: (value) async {
                   if (value == 'info') await _openInfo();
+                  if (value == 'session') {
+                    final created = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
+                      builder: (_) => SessionCreatePage(client: widget.client, groupId: _id, groupName: widget.group['name']?.toString() ?? 'Grup'),
+                    ));
+                    if (created == true) await _load();
+                  }
                   if (value == 'invite' && _admin) {
                     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => InviteLinkPage(client: widget.client, group: widget.group)));
                   }
                 },
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'info', child: Text('Info grup')),
+                  if (widget.globalAdmin || const ['owner', 'admin'].contains(widget.group['_member_role']))
+                    const PopupMenuItem(value: 'session', child: Text('Buat sesi turnamen')),
                   if (_admin) const PopupMenuItem(value: 'invite', child: Text('Tautan undangan')),
                 ],
               ),

@@ -71,6 +71,21 @@ jobs:
               )
               if n != 1:
                   raise SystemExit('Could not disable Crashlytics auto-collection in generated Android manifest')
+          # Tautan undangan https://hitungpointv2.vercel.app/g/CODE membuka aplikasi.
+          if 'android:pathPrefix="/g/"' not in xml:
+              app_links = (
+                  '    <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />\n'
+                  '            <intent-filter android:autoVerify="true">\n'
+                  '                <action android:name="android.intent.action.VIEW" />\n'
+                  '                <category android:name="android.intent.category.DEFAULT" />\n'
+                  '                <category android:name="android.intent.category.BROWSABLE" />\n'
+                  '                <data android:scheme="https" android:host="hitungpointv2.vercel.app" android:pathPrefix="/g/" />\n'
+                  '            </intent-filter>\n'
+                  '        </activity>'
+              )
+              if xml.count('</activity>') < 1:
+                  raise SystemExit('MainActivity not found in generated Android manifest')
+              xml = xml.replace('</activity>', app_links, 1)
           manifest.write_text(xml)
           p = Path('android/app/build.gradle.kts')
           if p.exists():
@@ -233,6 +248,14 @@ jobs:
               s = s[:m.end()] + '\n          signingConfig = signingConfigs.getByName("release")' + s[m.end():]
           p.write_text(s)
           PY
+
+      - name: Show signing certificate fingerprint
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          # Sidik jari SHA-256 bersifat publik; dipakai assetlinks.json untuk tautan undangan.
+          keytool -list -v -keystore android/app/release-keystore.jks -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" | grep "SHA256:"
 
       - name: Resolve Flutter dependencies
         run: flutter pub get

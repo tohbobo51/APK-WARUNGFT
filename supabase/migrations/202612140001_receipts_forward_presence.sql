@@ -18,7 +18,8 @@ BEGIN
       recipient_id uuid NOT NULL,
       delivered_at timestamptz,
       read_at timestamptz,
-      created_at timestamptz NOT NULL DEFAULT now()
+      created_at timestamptz NOT NULL DEFAULT now(),
+      CONSTRAINT message_receipts_pkey PRIMARY KEY (message_id, recipient_id)
     );
   END IF;
   IF NOT EXISTS (
@@ -35,19 +36,15 @@ END $$;
 
 ALTER TABLE public.message_receipts ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS receipts_read_sender ON public.message_receipts;
-CREATE POLICY receipts_read_sender ON public.message_receipts
-  FOR SELECT TO authenticated USING (sender_id = auth.uid());
-
-DROP POLICY IF EXISTS receipts_write_recipient ON public.message_receipts;
-CREATE POLICY receipts_write_recipient ON public.message_receipts
-  FOR INSERT TO authenticated WITH CHECK (recipient_id = auth.uid());
-
-DROP POLICY IF EXISTS receipts_update_recipient ON public.message_receipts;
-CREATE POLICY receipts_update_recipient ON public.message_receipts
-  FOR UPDATE TO authenticated USING (recipient_id = auth.uid()) WITH CHECK (recipient_id = auth.uid());
-
-GRANT SELECT, INSERT, UPDATE ON public.message_receipts TO authenticated;
+-- Tanda terima hanya ditulis oleh fungsi server; klien cukup membaca.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='public' AND tablename='message_receipts' AND cmd='SELECT') THEN
+    CREATE POLICY message_receipts_read ON public.message_receipts
+      FOR SELECT TO authenticated USING (sender_id = auth.uid() OR recipient_id = auth.uid());
+  END IF;
+END $$;
+GRANT SELECT ON public.message_receipts TO authenticated;
 
 -- Legacy schemas may not expose the forward marker to the client yet.
 GRANT SELECT (is_forwarded) ON public.direct_messages TO authenticated;
@@ -74,7 +71,8 @@ BEGIN
      SET read_at = now(), delivered_at = COALESCE(r.delivered_at, now())
    WHERE r.chat_id = p_conversation
      AND r.recipient_id = me
-     AND r.message_id = ANY(p_messages);
+     AND r.message_id = ANY(p_messages)
+     AND r.read_at IS NULL;
   GET DIAGNOSTICS inserted = ROW_COUNT;
 
   INSERT INTO public.message_receipts (message_id, scope, chat_id, sender_id, recipient_id, delivered_at, read_at)
@@ -84,7 +82,8 @@ BEGIN
     AND m.id = ANY(p_messages)
     AND m.sender_id <> me
   ON CONFLICT (message_id, recipient_id) DO UPDATE
-    SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now());
+    SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now())
+    WHERE public.message_receipts.read_at IS NULL;
 
   RETURN inserted;
 END $$;
@@ -110,7 +109,8 @@ BEGIN
     FROM public.message_receipts r
     WHERE r.chat_id = p_conversation
       AND r.scope = 'direct'
-      AND r.sender_id = me;
+      AND r.sender_id = me
+      AND NOT private.is_blocked_pair(r.recipient_id, me);
 END $$;
 REVOKE ALL ON FUNCTION public.list_direct_receipts(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.list_direct_receipts(uuid) TO authenticated;
@@ -138,8 +138,11 @@ BEGIN
   WHERE m.group_id = p_group
     AND m.sender_id IS NOT NULL
     AND m.sender_id <> me
+  ORDER BY m.created_at DESC
+  LIMIT 200
   ON CONFLICT (message_id, recipient_id) DO UPDATE
-    SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now());
+    SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now())
+    WHERE public.message_receipts.read_at IS NULL;
 END $$;
 REVOKE ALL ON FUNCTION public.mark_group_chat_read(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.mark_group_chat_read(uuid) TO authenticated;
@@ -161,7 +164,8 @@ BEGIN
     FROM public.message_receipts r
     WHERE r.chat_id = p_group
       AND r.scope = 'group'
-      AND r.sender_id = me;
+      AND r.sender_id = me
+      AND NOT private.is_blocked_pair(r.recipient_id, me);
 END $$;
 REVOKE ALL ON FUNCTION public.list_group_receipts(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.list_group_receipts(uuid) TO authenticated;
@@ -185,6 +189,14 @@ END $$;
 
 GRANT SELECT (reply_to, deleted_at, is_forwarded) ON public.group_messages TO authenticated;
 
+-- Pesan yang dihapus tidak lagi punya isi maupun lampiran.
+ALTER TABLE public.group_messages DROP CONSTRAINT IF EXISTS group_messages_body_or_file;
+ALTER TABLE public.group_messages ADD CONSTRAINT group_messages_body_or_file CHECK (
+  deleted_at IS NOT NULL
+  OR (body IS NOT NULL AND char_length(trim(body)) BETWEEN 1 AND 10000)
+  OR attachment_path IS NOT NULL
+);
+
 CREATE OR REPLACE FUNCTION public.set_group_message_reply(p_message uuid, p_reply_to uuid)
 RETURNS void
 LANGUAGE plpgsql
@@ -195,8 +207,11 @@ DECLARE me uuid := auth.uid();
 BEGIN
   IF me IS NULL THEN RAISE EXCEPTION 'Authentication required'; END IF;
   UPDATE public.group_messages m
-     SET m.reply_to = p_reply_to
-   WHERE m.id = p_message AND m.sender_id = me;
+     SET reply_to = p_reply_to
+   WHERE m.id = p_message AND m.sender_id = me
+     AND (p_reply_to IS NULL OR EXISTS (
+       SELECT 1 FROM public.group_messages t WHERE t.id = p_reply_to AND t.group_id = m.group_id
+     ));
   IF NOT FOUND THEN RAISE EXCEPTION 'Only the sender may set the reply target'; END IF;
 END $$;
 REVOKE ALL ON FUNCTION public.set_group_message_reply(uuid, uuid) FROM PUBLIC, anon;
@@ -211,7 +226,7 @@ AS $$
 DECLARE me uuid := auth.uid();
 BEGIN
   IF me IS NULL THEN RAISE EXCEPTION 'Authentication required'; END IF;
-  UPDATE public.group_messages m SET m.is_forwarded = true
+  UPDATE public.group_messages m SET is_forwarded = true
    WHERE m.id = p_message AND m.sender_id = me;
   IF NOT FOUND THEN RAISE EXCEPTION 'Only the sender may mark a forward'; END IF;
 END $$;
@@ -230,12 +245,13 @@ BEGIN
   SELECT m.group_id, m.sender_id, m.attachment_path INTO g, sender, path
     FROM public.group_messages m WHERE m.id = p_message;
   IF g IS NULL THEN RAISE EXCEPTION 'Message not found'; END IF;
-  IF sender <> me AND public.group_role(g, me) NOT IN ('owner','admin','moderator')
-     AND NOT public.group_is_global_admin(me) THEN
+  -- COALESCE/IS DISTINCT: pesan Bot (tanpa pengirim) dan bukan anggota harus tetap ditolak.
+  IF sender IS DISTINCT FROM me AND COALESCE(public.group_role(g, me), '') NOT IN ('owner','admin','moderator')
+     AND NOT COALESCE(public.group_is_global_admin(me), false) THEN
     RAISE EXCEPTION 'Only the sender or a group admin may delete this message';
   END IF;
   IF path IS NOT NULL THEN
-    INSERT INTO public.group_storage_deletion_queue (attachment_path) VALUES (path);
+    INSERT INTO public.group_storage_deletion_queue (attachment_path) VALUES (path) ON CONFLICT DO NOTHING;
   END IF;
   UPDATE public.group_messages m
      SET body = NULL, attachment_path = NULL, attachment_name = NULL,
@@ -291,4 +307,4 @@ GRANT SELECT, INSERT, DELETE ON public.group_message_reactions TO authenticated;
 -- ============================================================================
 
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS presence_hidden boolean NOT NULL DEFAULT false;
-GRANT SELECT (presence_hidden) ON public.profiles TO authenticated;
+GRANT SELECT (presence_hidden), UPDATE (presence_hidden) ON public.profiles TO authenticated;
