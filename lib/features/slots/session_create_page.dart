@@ -2,9 +2,11 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../chat/chat_time.dart';
+import 'qris_payment.dart';
 import 'session_ui.dart';
 
 /// Form owner/admin grup untuk membuka sesi turnamen. Setelah disimpan, server
@@ -27,6 +29,7 @@ class _SessionCreatePageState extends State<SessionCreatePage> {
   Map<String, String> _series = {};
   String? _seriesId;
   DateTime? _startsAt;
+  XFile? _qris;
   bool _waitlist = true;
   bool _requirePayment = false;
   bool _loading = true;
@@ -98,7 +101,7 @@ class _SessionCreatePageState extends State<SessionCreatePage> {
     }
     setState(() => _saving = true);
     try {
-      await widget.client.rpc('create_tournament_session', params: {
+      final sessionId = await widget.client.rpc('create_tournament_session', params: {
         'p_group': widget.groupId,
         'p_series_id': seriesId,
         'p_series_name': _series[seriesId],
@@ -110,7 +113,18 @@ class _SessionCreatePageState extends State<SessionCreatePage> {
         'p_waitlist': _waitlist,
         'p_require_payment': _requirePayment && price > 0,
       });
-      _toast('Sesi dibuat. Pesan Bot muncul di grup.');
+      var message = 'Sesi dibuat. Pesan Bot muncul di grup.';
+      final qris = _qris;
+      if (qris != null && price > 0) {
+        try {
+          final path = await uploadPaymentImage(widget.client, 'qris/$sessionId', qris);
+          await widget.client.rpc('set_session_qris', params: {'p_session': sessionId, 'p_path': path});
+        } catch (_) {
+          // Sesi sudah ada: jangan dibuat ulang, pasang QRIS dari antrean pendaftar.
+          message = 'Sesi dibuat, tetapi QRIS gagal diunggah. Pasang lagi dari antrean pendaftar.';
+        }
+      }
+      _toast(message);
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       _toast(e is PostgrestException ? e.message : 'Sesi gagal dibuat. Periksa koneksi.');
@@ -145,6 +159,16 @@ class _SessionCreatePageState extends State<SessionCreatePage> {
               const SizedBox(height: 12),
               TextField(controller: _price, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Biaya per tim (Rp, 0 = gratis)')),
               const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.qr_code_2),
+                title: const Text('Gambar QRIS'),
+                subtitle: Text(_qris == null ? 'Belum dipilih (perlu jika berbayar)' : 'Sudah dipilih'),
+                onTap: () async {
+                  final image = await pickPaymentImage();
+                  if (image != null && mounted) setState(() => _qris = image);
+                },
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.schedule),

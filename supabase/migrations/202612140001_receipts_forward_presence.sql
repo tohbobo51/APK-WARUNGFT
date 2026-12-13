@@ -257,7 +257,7 @@ BEGIN
      SET body = NULL, attachment_path = NULL, attachment_name = NULL,
          attachment_mime = NULL, attachment_size = NULL, deleted_at = now()
    WHERE m.id = p_message;
-  PERFORM public.group_audit(g, 'message_delete', sender, jsonb_build_object('message', p_message));
+  PERFORM public.group_audit(g, 'delete', sender, jsonb_build_object('message', p_message));
 END $$;
 REVOKE ALL ON FUNCTION public.delete_group_message(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.delete_group_message(uuid) TO authenticated;

@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../chat/chat_time.dart';
+import 'qris_payment.dart';
 import 'session_ui.dart';
 
 String _err(Object e) {
@@ -223,6 +224,7 @@ class _RequestsSheet extends StatefulWidget {
 
 class _RequestsSheetState extends State<_RequestsSheet> {
   List<Map<String, dynamic>> _rows = [];
+  Map<String, String> _proofs = {};
   bool _loading = true;
 
   @override
@@ -231,7 +233,15 @@ class _RequestsSheetState extends State<_RequestsSheet> {
   Future<void> _load() async {
     try {
       final rows = await widget.client.rpc('list_session_requests', params: {'p_session': widget.sessionId});
-      if (mounted) setState(() { _rows = List<Map<String, dynamic>>.from(rows as List); _loading = false; });
+      final list = List<Map<String, dynamic>>.from(rows as List);
+      final proofs = <String, String>{};
+      for (final r in list) {
+        final info = await widget.client.rpc('get_payment_info', params: {'p_registration': r['registration_id']});
+        final rowsInfo = List<Map<String, dynamic>>.from(info as List);
+        final path = rowsInfo.isEmpty ? null : rowsInfo.first['proof_path']?.toString();
+        if (path != null) proofs[r['registration_id'].toString()] = path;
+      }
+      if (mounted) setState(() { _rows = list; _proofs = proofs; _loading = false; });
     } catch (e) {
       if (mounted) { setState(() => _loading = false); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_err(e)))); }
     }
@@ -246,6 +256,18 @@ class _RequestsSheetState extends State<_RequestsSheet> {
     }
   }
 
+  Future<void> _setQris() async {
+    final image = await pickPaymentImage();
+    if (image == null) return;
+    try {
+      final path = await uploadPaymentImage(widget.client, 'qris/${widget.sessionId}', image);
+      await widget.client.rpc('set_session_qris', params: {'p_session': widget.sessionId, 'p_path': path});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Gambar QRIS dipasang')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_err(e))));
+    }
+  }
+
   static const _labels = {'requested': 'Menunggu', 'waitlisted': 'Cadangan', 'accepted': 'Diterima', 'checked_in': 'Hadir', 'no_show': 'Tidak hadir'};
 
   @override
@@ -253,14 +275,16 @@ class _RequestsSheetState extends State<_RequestsSheet> {
         height: MediaQuery.sizeOf(context).height * .75,
         child: _loading
             ? const Center(child: CircularProgressIndicator())
-            : _rows.isEmpty
-                ? const Center(child: Text('Belum ada pendaftaran.'))
-                : ListView(children: [
+            : ListView(children: [
+                    ListTile(leading: const Icon(Icons.qr_code_2), title: const Text('Pasang / ganti gambar QRIS'), onTap: _setQris),
+                    if (_rows.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Belum ada pendaftaran.'))),
                     for (final r in _rows)
                       ListTile(
                         title: Text(r['team_name'].toString()),
                         subtitle: Text('${nameOrUsername(r['display_name'], r['username'])} · ${_labels[r['status']] ?? r['status']}${r['payment_status'] == 'paid' ? ' · Lunas' : ''}${r['queue_no'] != null ? ' · #${r['queue_no']}' : ''}'),
                         trailing: Wrap(children: [
+                          if (_proofs[r['registration_id'].toString()] != null)
+                            IconButton(tooltip: 'Lihat bukti bayar', icon: const Icon(Icons.receipt_long), onPressed: () => showPaymentImage(context, widget.client, _proofs[r['registration_id'].toString()]!)),
                           if (r['status'] == 'requested' || r['status'] == 'waitlisted') ...[
                             IconButton(tooltip: 'Terima', icon: const Icon(Icons.check_circle_outline), onPressed: () => _call('decide_registration', {'p_registration': r['registration_id'], 'p_decision': 'accept'})),
                             IconButton(tooltip: 'Tolak', icon: const Icon(Icons.cancel_outlined), onPressed: () => _call('decide_registration', {'p_registration': r['registration_id'], 'p_decision': 'decline'})),

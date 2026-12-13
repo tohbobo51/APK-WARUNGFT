@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'qris_payment.dart';
 import 'session_ui.dart';
 
 /// Pilih sesi yang dibuka admin untuk satu seri, isi data tim, lalu kirim permintaan.
@@ -18,6 +19,7 @@ class SessionRegisterPage extends StatefulWidget {
 class _SessionRegisterPageState extends State<SessionRegisterPage> {
   List<Map<String, dynamic>> _sessions = [];
   List<Map<String, dynamic>> _mine = [];
+  Set<String> _payable = {};
   bool _loading = true;
   String? _error;
   late final String _me = widget.client.auth.currentUser!.id;
@@ -35,8 +37,16 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
           .not('session_id', 'is', null)
           .inFilter('status', ['requested', 'accepted', 'waitlisted', 'checked_in'])
           .order('created_at', ascending: false);
+      // Tombol Bayar hanya untuk pendaftaran berbayar yang belum lunas.
+      final payable = <String>{};
+      for (final r in List<Map<String, dynamic>>.from(mine as List)) {
+        if (r['payment_status'] == 'paid') continue;
+        final info = await widget.client.rpc('get_payment_info', params: {'p_registration': r['id']});
+        final list = List<Map<String, dynamic>>.from(info as List);
+        if (list.isNotEmpty && (list.first['price_idr'] as num? ?? 0) > 0) payable.add(r['id'].toString());
+      }
       if (!mounted) return;
-      setState(() { _sessions = List<Map<String, dynamic>>.from(sessions as List); _mine = List<Map<String, dynamic>>.from(mine as List); _loading = false; _error = null; });
+      setState(() { _payable = payable; _sessions = List<Map<String, dynamic>>.from(sessions as List); _mine = List<Map<String, dynamic>>.from(mine as List); _loading = false; _error = null; });
     } catch (_) {
       if (mounted) setState(() { _loading = false; _error = 'Daftar sesi belum dapat dimuat. Periksa koneksi.'; });
     }
@@ -69,7 +79,7 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
     team.dispose(); rep.dispose(); tid.dispose();
     if (ok != true) return;
     try {
-      await widget.client.rpc('register_for_session', params: {
+      final registrationId = await widget.client.rpc('register_for_session', params: {
         'p_session': session['session_id'],
         'p_team_name': values[0],
         'p_representative_name': values[1],
@@ -78,6 +88,7 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
         'p_submit_token': _newToken(),
       });
       _toast('Permintaan terkirim. Tunggu keputusan admin.');
+      if ((session['price_idr'] as num? ?? 0) > 0 && mounted) await _openPayment(registrationId.toString());
       await _load();
     } catch (e) {
       _toast(e is PostgrestException ? e.message : 'Pendaftaran gagal. Coba lagi.');
@@ -89,6 +100,10 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
     final seed = (_me.replaceAll('-', '') + now).padRight(32, '0').substring(0, 32);
     return '${seed.substring(0, 8)}-${seed.substring(8, 12)}-4${seed.substring(13, 16)}-8${seed.substring(17, 20)}-${seed.substring(20, 32)}';
   }
+
+  Future<void> _openPayment(String registrationId) => Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(builder: (_) => QrisPaymentPage(client: widget.client, registrationId: registrationId)),
+      );
 
   Future<void> _withdraw(Map<String, dynamic> r) async {
     try {
@@ -116,7 +131,11 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
                       Card(child: ListTile(
                         title: Text(r['team_name'].toString()),
                         subtitle: Text('${_labels[r['status']] ?? r['status']}${r['queue_no'] != null ? ' · antrean #${r['queue_no']}' : ''}${r['payment_status'] == 'paid' ? ' · Lunas' : ''}'),
-                        trailing: TextButton(onPressed: () => _withdraw(r), child: const Text('Batalkan')),
+                        trailing: Wrap(children: [
+                          if (_payable.contains(r['id'].toString()))
+                            TextButton(onPressed: () async { await _openPayment(r['id'].toString()); await _load(); }, child: const Text('Bayar')),
+                          TextButton(onPressed: () => _withdraw(r), child: const Text('Batalkan')),
+                        ]),
                       )),
                     const Divider(height: 28),
                   ],
@@ -128,7 +147,7 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
                         subtitle: Text([
                           '${s['taken']}/${s['capacity']} slot${s['status'] == 'full' ? ' · penuh' : ''}',
                           if (s['starts_at'] != null) 'Mulai ${infoTime(s['starts_at'])}',
-                          if ((s['price_idr'] as num? ?? 0) > 0) 'Biaya Rp ${s['price_idr']}',
+                          if ((s['price_idr'] as num? ?? 0) > 0) 'Biaya ${rupiah(s['price_idr'] as num)}',
                           if (s['status'] == 'full' && s['waitlist_enabled'] == true) 'Terima cadangan',
                         ].join('\n')),
                         isThreeLine: true,
