@@ -1,0 +1,142 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../chat/chat_time.dart';
+import 'session_ui.dart';
+
+/// Pilih sesi yang dibuka admin untuk satu seri, isi data tim, lalu kirim permintaan.
+/// Permintaan berstatus "requested" sampai owner/admin memutuskan lewat bubble Bot di grup sesi.
+class SessionRegisterPage extends StatefulWidget {
+  const SessionRegisterPage({required this.client, this.seriesId, this.seriesName, super.key});
+  final SupabaseClient client;
+  final String? seriesId;
+  final String? seriesName;
+
+  @override
+  State<SessionRegisterPage> createState() => _SessionRegisterPageState();
+}
+
+class _SessionRegisterPageState extends State<SessionRegisterPage> {
+  List<Map<String, dynamic>> _sessions = [];
+  List<Map<String, dynamic>> _mine = [];
+  bool _loading = true;
+  String? _error;
+  late final String _me = widget.client.auth.currentUser!.id;
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    try {
+      final sessions = await widget.client.rpc('list_open_sessions', params: {'p_series_id': widget.seriesId});
+      final mine = await widget.client
+          .from('tournament_registration_requests')
+          .select('id,session_id,team_name,status,payment_status,queue_no')
+          .eq('user_id', _me)
+          .not('session_id', 'is', null)
+          .inFilter('status', ['requested', 'accepted', 'waitlisted', 'checked_in'])
+          .order('created_at', ascending: false);
+      if (!mounted) return;
+      setState(() { _sessions = List<Map<String, dynamic>>.from(sessions as List); _mine = List<Map<String, dynamic>>.from(mine as List); _loading = false; _error = null; });
+    } catch (_) {
+      if (mounted) setState(() { _loading = false; _error = 'Daftar sesi belum dapat dimuat. Periksa koneksi.'; });
+    }
+  }
+
+  void _toast(String s) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s))); }
+
+  Future<void> _register(Map<String, dynamic> session) async {
+    final profile = await widget.client.from('profiles').select('default_team_name,default_team_representative,default_team_id').eq('id', _me).maybeSingle();
+    final team = TextEditingController(text: (profile?['default_team_name'] ?? '').toString());
+    final rep = TextEditingController(text: (profile?['default_team_representative'] ?? '').toString());
+    final tid = TextEditingController(text: (profile?['default_team_id'] ?? '').toString());
+    var save = true;
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(builder: (context, setLocal) => AlertDialog(
+        title: Text('Daftar: ${session['title']}'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: team, maxLength: 60, decoration: const InputDecoration(labelText: 'Nama tim')),
+          TextField(controller: rep, maxLength: 60, decoration: const InputDecoration(labelText: 'Nama perwakilan')),
+          TextField(controller: tid, maxLength: 30, decoration: const InputDecoration(labelText: 'ID tim (opsional)')),
+          SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Simpan sebagai bawaan profil'), value: save, onChanged: (v) => setLocal(() => save = v)),
+          const Text('Status awal "Menunggu". Slot baru terkunci setelah admin menerima.', style: TextStyle(fontSize: 12)),
+        ])),
+        actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Kirim permintaan'))],
+      )),
+    );
+    final values = [team.text.trim(), rep.text.trim(), tid.text.trim()];
+    team.dispose(); rep.dispose(); tid.dispose();
+    if (ok != true) return;
+    try {
+      await widget.client.rpc('register_for_session', params: {
+        'p_session': session['session_id'],
+        'p_team_name': values[0],
+        'p_representative_name': values[1],
+        'p_team_id': values[2].isEmpty ? null : values[2],
+        'p_save_profile': save,
+        'p_submit_token': _newToken(),
+      });
+      _toast('Permintaan terkirim. Tunggu keputusan admin.');
+      await _load();
+    } catch (e) {
+      _toast(e is PostgrestException ? e.message : 'Pendaftaran gagal. Coba lagi.');
+    }
+  }
+
+  String _newToken() {
+    final now = DateTime.now().microsecondsSinceEpoch.toRadixString(16).padLeft(12, '0');
+    final seed = (_me.replaceAll('-', '') + now).padRight(32, '0').substring(0, 32);
+    return '${seed.substring(0, 8)}-${seed.substring(8, 12)}-4${seed.substring(13, 16)}-8${seed.substring(17, 20)}-${seed.substring(20, 32)}';
+  }
+
+  Future<void> _withdraw(Map<String, dynamic> r) async {
+    try {
+      await widget.client.rpc('withdraw_registration', params: {'p_registration': r['id']});
+      await _load();
+    } catch (e) {
+      _toast(e is PostgrestException ? e.message : 'Gagal membatalkan.');
+    }
+  }
+
+  static const _labels = {'requested': 'Menunggu keputusan', 'accepted': 'Diterima', 'waitlisted': 'Daftar cadangan', 'checked_in': 'Sudah check-in'};
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(widget.seriesName == null ? 'Sesi turnamen' : 'Sesi: ${widget.seriesName}')),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: _load,
+                child: ListView(padding: const EdgeInsets.all(12), children: [
+                  if (_error != null) Padding(padding: const EdgeInsets.all(16), child: Text(_error!)),
+                  if (_mine.isNotEmpty) ...[
+                    const Padding(padding: EdgeInsets.fromLTRB(4, 4, 4, 8), child: Text('Pendaftaran saya', style: TextStyle(fontWeight: FontWeight.w700))),
+                    for (final r in _mine)
+                      Card(child: ListTile(
+                        title: Text(r['team_name'].toString()),
+                        subtitle: Text('${_labels[r['status']] ?? r['status']}${r['queue_no'] != null ? ' · antrean #${r['queue_no']}' : ''}${r['payment_status'] == 'paid' ? ' · Lunas' : ''}'),
+                        trailing: TextButton(onPressed: () => _withdraw(r), child: const Text('Batalkan')),
+                      )),
+                    const Divider(height: 28),
+                  ],
+                  if (_sessions.isEmpty && _error == null) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Belum ada sesi yang dibuka admin untuk seri ini.'))),
+                  for (final s in _sessions)
+                    Card(
+                      child: ListTile(
+                        title: Text(s['title'].toString(), style: const TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: Text([
+                          '${s['taken']}/${s['capacity']} slot${s['status'] == 'full' ? ' · penuh' : ''}',
+                          if (s['starts_at'] != null) 'Mulai ${infoTime(s['starts_at'])}',
+                          if ((s['price_idr'] as num? ?? 0) > 0) 'Biaya Rp ${s['price_idr']}',
+                          if (s['status'] == 'full' && s['waitlist_enabled'] == true) 'Terima cadangan',
+                        ].join('\n')),
+                        isThreeLine: true,
+                        trailing: FilledButton(style: FilledButton.styleFrom(backgroundColor: waGold, foregroundColor: Colors.black), onPressed: () => _register(s), child: Text(s['status'] == 'full' ? 'Cadangan' : 'Daftar')),
+                      ),
+                    ),
+                ]),
+              ),
+      );
+}
