@@ -49,9 +49,9 @@ class _OfficialBotPageState extends State<OfficialBotPage> {
     setState(() {
       _lines.add(_BotLine(value, user: true));
       if (openSlots) {
-        _lines.add(const _BotLine('Saya membuka halaman Sesi Turnamen. Saat ini halaman sesi masih berasal dari situs hitung poin; pendaftaran dan status pembayaran belum terhubung ke bot ini.'));
+        _lines.add(const _BotLine('Saya membuka daftar seri turnamen. Wizard bisa mencatat permintaan pendaftaran, tetapi kapasitas slot, pembayaran, grup sesi, dan roster hitungpoint belum dikonfirmasi otomatis.'));
       } else if (command.contains('cara daftar')) {
-        _lines.add(const _BotLine('Daftar sesi turnamen dapat dibuka dari menu Sesi Turnamen. Wizard pendaftaran, konfirmasi simpan profil, dan penyimpanan roster belum aktif di aplikasi.'));
+        _lines.add(const _BotLine('Pilih seri, isi atau ubah data tim/perwakilan/ID, pilih apakah data ingin disimpan di profil, lalu tinjau dan konfirmasi. Permintaan yang tersimpan belum berarti slot diterima atau pembayaran terverifikasi.'));
       } else if (command.contains('protes') || command.contains('bukti')) {
         _lines.add(const _BotLine('Antrean laporan/protes beserta unggahan bukti belum tersedia. Jangan kirim data sensitif di chat umum; fitur ini perlu backend dan akses admin terlebih dahulu.'));
       } else if (command.contains('bayar') || command.contains('qris')) {

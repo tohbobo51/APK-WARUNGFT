@@ -366,7 +366,7 @@ class _HomeShellState extends State<HomeShell> {
   }
   void _profileUpdated(Map<String,dynamic> value) => setState(()=>currentProfile=value);
   @override Widget build(BuildContext context) {
-    final pages = [ChatPage(client:supabase, onOpenSlots:()=>setState(()=>selected=2)), GroupsPage(client:supabase, role:(currentProfile['role']??'user').toString()), const SlotsPage(), const ScorePage(), ProfilePage(profile:currentProfile, toggleTheme:widget.toggleTheme, isDark:widget.isDark, onProfileUpdated:_profileUpdated)];
+    final pages = [ChatPage(client:supabase, onOpenSlots:()=>setState(()=>selected=2)), GroupsPage(client:supabase, role:(currentProfile['role']??'user').toString()), SlotsPage(client:supabase, onProfileUpdated:_profileUpdated), const ScorePage(), ProfilePage(profile:currentProfile, toggleTheme:widget.toggleTheme, isDark:widget.isDark, onProfileUpdated:_profileUpdated)];
     return Scaffold(body: IndexedStack(index:selected, children:pages), bottomNavigationBar: NavigationBar(selectedIndex:selected, onDestinationSelected:(i)=>setState(()=>selected=i), destinations: const [NavigationDestination(icon:Icon(Icons.chat_bubble_outline),label:'Chat'),NavigationDestination(icon:Icon(Icons.groups_outlined),label:'Grup'),NavigationDestination(icon:Icon(Icons.confirmation_number_outlined),label:'Slot'),NavigationDestination(icon:Icon(Icons.emoji_events_outlined),label:'Skor'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profil')]));
   }
 }
