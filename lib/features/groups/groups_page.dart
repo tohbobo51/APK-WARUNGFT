@@ -543,7 +543,6 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
       String? safeName;
       var data = bytes;
       String? mime;
-      int? size;
       if (data != null && name != null) {
         safeName = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
         mime = mimeForName(safeName);
@@ -703,34 +702,6 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
 
   // ------------------------------------------------------- message actions
 
-  Future<void> _memberActions(Map<String, dynamic> member) async {
-    final uid = member['user_id'].toString();
-    final action = await showModalBottomSheet<String>(context: context, builder: (context) => SafeArea(child: Wrap(children: [
-      ListTile(title: Text('${member['display_name'] ?? member['username'] ?? 'Anggota'} • ${_roleLabel(member['member_role']?.toString())}')),
-      if (_owner) ...['admin', 'moderator', 'member'].map((r) => ListTile(leading: const Icon(Icons.badge_outlined), title: Text('Atur peran: ${_roleLabel(r)}'), onTap: () => Navigator.pop(context, 'role:$r'))),
-      ListTile(leading: const Icon(Icons.person_remove_outlined), title: const Text('Keluarkan'), onTap: () => Navigator.pop(context, 'kick')),
-      ListTile(leading: const Icon(Icons.block), title: const Text('Blokir dari grup'), onTap: () => Navigator.pop(context, 'ban')),
-    ])));
-    if (action == null) return;
-    try {
-      if (action.startsWith('role:')) {
-        await widget.client.rpc('set_group_member_role', params: {'p_group': _id, 'p_target': uid, 'p_role': action.substring(5)});
-      } else {
-        await widget.client.rpc('moderate_group_member', params: {'p_group': _id, 'p_target': uid, 'p_action': action, 'p_reason': null});
-      }
-      await _load();
-    } catch (e) { _toast('Aksi anggota gagal: $e'); }
-  }
-
-  String _roleLabel(String? role) {
-    switch (role) {
-      case 'owner': return 'Owner';
-      case 'admin': return 'Admin';
-      case 'moderator': return 'Moderator';
-      default: return 'Anggota';
-    }
-  }
-
   void _enterSelection(String id) {
     setState(() { _selecting = true; _selected..clear()..add(id); });
     _openActionSheetFor(id);
@@ -753,7 +724,6 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
     final row = _rowOf(id);
     if (row == null) { _exitSelection(); return; }
     final own = row['sender_id']?.toString() == _myId;
-    final bot = row['message_kind'] == 'bot' || row['sender_id'] == null;
     final result = await showMessageActionsSheet(
       context,
       own: own,
@@ -855,7 +825,6 @@ class _GroupRoomState extends State<GroupRoom> with WidgetsBindingObserver {
         if (row == null || row['deleted_at'] != null) continue;
         final body = row['body']?.toString() ?? '';
         Uint8List? bytes;
-        String? name;
         final remotePath = row['attachment_path']?.toString();
         if (remotePath != null) {
           try {
