@@ -833,7 +833,13 @@ class _InviteLinkPageState extends State<InviteLinkPage> {
                         label: const Text('Salin'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: _token == null ? null : () => Share.share('Undangan bergabung ke grup "${widget.group['name'] ?? ''}" di Chat WarungFT:\n$_link'),
+                        onPressed: _token == null
+                            ? null
+                            : () => SharePlus.instance.share(
+                                  ShareParams(
+                                    text: 'Undangan bergabung ke grup "${widget.group['name'] ?? ''}" di Chat WarungFT:\n$_link',
+                                  ),
+                                ),
                         icon: const Icon(Icons.share),
                         label: const Text('Bagikan'),
                       ),
