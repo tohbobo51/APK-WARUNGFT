@@ -34,7 +34,7 @@ menampilkan catatan).
   lompat ke pesan asli (sorot sementara).
 - Tekan lama = multi-select + baris emoji reaksi di atas lembar aksi;
   bar aksi atas: Balas, Bintangi, Teruskan, Hapus; menu titik tiga:
-  Salin, Sematkan, Edit, Info.
+  Salin, Sematkan, Info, Edit.
 - Hapus untuk saya / hapus untuk semua (khusus pesan sendiri).
 - Centang: jam pasir (belum terkirim — otomatis terkirim saat online),
   ✓ (sampai server), ✓✓ abu (sampai HP penerima), ✓✓ biru (dibaca —
