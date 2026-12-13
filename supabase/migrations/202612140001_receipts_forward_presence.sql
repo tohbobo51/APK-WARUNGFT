@@ -84,7 +84,7 @@ BEGIN
     AND m.id = ANY(p_messages)
     AND m.sender_id <> me
   ON CONFLICT (message_id, recipient_id) DO UPDATE
-  SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now());
+    SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now());
 
   RETURN inserted;
 END $$;
@@ -139,7 +139,7 @@ BEGIN
     AND m.sender_id IS NOT NULL
     AND m.sender_id <> me
   ON CONFLICT (message_id, recipient_id) DO UPDATE
-  SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now());
+    SET read_at = now(), delivered_at = COALESCE(public.message_receipts.delivered_at, now());
 END $$;
 REVOKE ALL ON FUNCTION public.mark_group_chat_read(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.mark_group_chat_read(uuid) TO authenticated;
