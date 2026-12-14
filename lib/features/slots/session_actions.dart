@@ -228,6 +228,7 @@ class _RequestsSheet extends StatefulWidget {
 class _RequestsSheetState extends State<_RequestsSheet> {
   List<Map<String, dynamic>> _rows = [];
   Map<String, String> _proofs = {};
+  bool? _waitlist;
   bool _loading = true;
 
   @override
@@ -244,7 +245,8 @@ class _RequestsSheetState extends State<_RequestsSheet> {
         final path = rowsInfo.isEmpty ? null : rowsInfo.first['proof_path']?.toString();
         if (path != null) proofs[r['registration_id'].toString()] = path;
       }
-      if (mounted) setState(() { _rows = list; _proofs = proofs; _loading = false; });
+      final session = await widget.client.from('tournament_sessions').select('waitlist_enabled').eq('id', widget.sessionId).maybeSingle();
+      if (mounted) setState(() { _rows = list; _proofs = proofs; _waitlist = session?['waitlist_enabled'] as bool?; _loading = false; });
     } catch (e) {
       if (mounted) { setState(() => _loading = false); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_err(e)))); }
     }
@@ -305,6 +307,14 @@ class _RequestsSheetState extends State<_RequestsSheet> {
             ? const Center(child: CircularProgressIndicator())
             : ListView(children: [
                     ListTile(leading: const Icon(Icons.qr_code_2), title: const Text('Pasang / ganti gambar QRIS'), onTap: _setQris),
+                    if (_waitlist != null)
+                      SwitchListTile(
+                        secondary: const Icon(Icons.queue),
+                        title: const Text('Daftar cadangan'),
+                        subtitle: Text(_waitlist! ? 'Aktif: tim tambahan masuk antrean' : 'Mati: ditolak kalau slot penuh'),
+                        value: _waitlist!,
+                        onChanged: (value) => _call('set_session_waitlist', {'p_session': widget.sessionId, 'p_enabled': value}),
+                      ),
                     if (_rows.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Belum ada pendaftaran.'))),
                     for (final r in _rows)
                       ListTile(
