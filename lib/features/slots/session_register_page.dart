@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'qris_payment.dart';
+import 'session_create_page.dart';
 import 'session_ui.dart';
 
 /// Pilih sesi yang dibuka admin untuk satu seri, isi data tim, lalu kirim permintaan.
@@ -20,12 +21,42 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
   List<Map<String, dynamic>> _sessions = [];
   List<Map<String, dynamic>> _mine = [];
   Set<String> _payable = {};
+  List<Map<String, dynamic>> _adminGroups = [];
   bool _loading = true;
   String? _error;
   late final String _me = widget.client.auth.currentUser!.id;
 
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() { super.initState(); _load(); _loadAdminGroups(); }
+
+  /// Grup yang boleh dipakai pengguna ini untuk membuka sesi (server tetap memeriksa).
+  Future<void> _loadAdminGroups() async {
+    try {
+      final memberships = await widget.client.from('group_memberships').select('group_id').eq('user_id', _me).inFilter('member_role', ['owner', 'admin']);
+      final ids = List<Map<String, dynamic>>.from(memberships as List).map((m) => m['group_id'].toString()).toList();
+      if (ids.isEmpty) return;
+      final rows = await widget.client.from('chat_groups').select('id,name').inFilter('id', ids).isFilter('archived_at', null);
+      if (mounted) setState(() => _adminGroups = List<Map<String, dynamic>>.from(rows as List));
+    } catch (_) {
+      // Tanpa daftar grup, halaman tetap bisa dipakai untuk mendaftar.
+    }
+  }
+
+  Future<void> _createSession() async {
+    var group = _adminGroups.length == 1 ? _adminGroups.first : null;
+    group ??= await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (context) => SimpleDialog(title: const Text('Pilih grup untuk sesi ini'), children: [
+        for (final g in _adminGroups) SimpleDialogOption(onPressed: () => Navigator.pop(context, g), child: Text(g['name'].toString())),
+      ]),
+    );
+    final chosen = group;
+    if (chosen == null || !mounted) return;
+    final created = await Navigator.of(context).push<bool>(MaterialPageRoute<bool>(
+      builder: (_) => SessionCreatePage(client: widget.client, groupId: chosen['id'].toString(), groupName: chosen['name'].toString(), initialSeriesId: widget.seriesId),
+    ));
+    if (created == true) await _load();
+  }
 
   Future<void> _load() async {
     try {
@@ -160,7 +191,20 @@ class _SessionRegisterPageState extends State<SessionRegisterPage> {
                       )),
                     const Divider(height: 28),
                   ],
-                  if (_sessions.isEmpty && _error == null) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Belum ada sesi yang dibuka admin untuk seri ini.'))),
+                  if (_sessions.isEmpty && _error == null)
+                    Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Text(
+                        _adminGroups.isEmpty
+                            ? 'Belum ada sesi yang dibuka admin untuk seri ini.'
+                            : 'Belum ada sesi pendaftaran untuk seri ini. Buat sesinya dulu agar tim bisa mendaftar.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  if (_adminGroups.isNotEmpty && _error == null)
+                    Center(
+                      child: OutlinedButton.icon(icon: const Icon(Icons.add), label: const Text('Buat sesi'), onPressed: _createSession),
+                    ),
                   for (final s in _sessions)
                     Card(
                       child: ListTile(

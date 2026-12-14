@@ -12,10 +12,11 @@ import 'session_ui.dart';
 /// Form owner/admin grup untuk membuka sesi turnamen. Setelah disimpan, server
 /// menerbitkan pesan Bot beserta tombol admin di grup tersebut.
 class SessionCreatePage extends StatefulWidget {
-  const SessionCreatePage({required this.client, required this.groupId, required this.groupName, super.key});
+  const SessionCreatePage({required this.client, required this.groupId, required this.groupName, this.initialSeriesId, super.key});
   final SupabaseClient client;
   final String groupId;
   final String groupName;
+  final String? initialSeriesId;
 
   @override
   State<SessionCreatePage> createState() => _SessionCreatePageState();
@@ -65,6 +66,7 @@ class _SessionCreatePageState extends State<SessionCreatePage> {
         _series = {
           for (final row in rows.whereType<Map<String, dynamic>>()) row['id'].toString(): row['name'].toString(),
         };
+        if (_series.containsKey(widget.initialSeriesId)) _seriesId = widget.initialSeriesId;
         _loading = false;
       });
     } catch (_) {
@@ -148,6 +150,7 @@ class _SessionCreatePageState extends State<SessionCreatePage> {
               ],
               DropdownButtonFormField<String>(
                 isExpanded: true,
+                value: _seriesId,
                 decoration: const InputDecoration(labelText: 'Seri turnamen'),
                 items: [for (final entry in _series.entries) DropdownMenuItem(value: entry.key, child: Text(entry.value, overflow: TextOverflow.ellipsis))],
                 onChanged: (value) => setState(() => _seriesId = value),
