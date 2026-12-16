@@ -130,10 +130,10 @@ Future<void> openChatFromPayload(Map<String, dynamic> data) async {
   } catch (_) {}
 }
 
-/// Menangani tautan undangan https://hitungpointv2.vercel.app/g/CODE.
+/// Menangani tautan undangan https://warungft.my.id/g/CODE.
 Future<void> handleInviteLink(Uri? uri) async {
   if (uri == null) return;
-  if (uri.host != 'hitungpointv2.vercel.app') return;
+  if (uri.host != 'warungft.my.id') return;
   final segments = uri.pathSegments;
   if (segments.length < 2 || segments.first != 'g') return;
   final code = segments[1].split('?').first;

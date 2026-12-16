@@ -11,7 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../chat/chat_store.dart';
 import '../chat/chat_widgets.dart';
 
-const _inviteBase = 'https://hitungpointv2.vercel.app/g/';
+const _inviteBase = 'https://warungft.my.id/g/';
 
 /// Group profile with the two classic tabs: Members and Settings.
 class GroupInfoPage extends StatefulWidget {

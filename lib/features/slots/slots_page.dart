@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-const _registrationUrl = 'https://hitungpointv2.vercel.app/daftar';
+const _registrationUrl = 'https://warungft.my.id/daftar';
 
 class SlotsPage extends StatefulWidget {
   const SlotsPage({super.key});
@@ -22,7 +22,7 @@ class _SlotsPageState extends State<SlotsPage> {
         onNavigationRequest:(request){
           final uri=Uri.tryParse(request.url);
           if(uri==null || uri.scheme!='https') return NavigationDecision.prevent;
-          if(uri.host=='hitungpointv2.vercel.app') return NavigationDecision.navigate;
+          if(uri.host=='warungft.my.id') return NavigationDecision.navigate;
           return NavigationDecision.prevent;
         },
       ))

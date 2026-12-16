@@ -127,7 +127,7 @@ class _GroupsPageState extends State<GroupsPage> {
     }
   }
 
-  /// Accepts the full invite link https://hitungpointv2.vercel.app/g/CODE
+  /// Accepts the full invite link https://warungft.my.id/g/CODE
   /// or the raw invite code.
   Future<void> _joinByLink() async {
     final controller = TextEditingController();
@@ -137,7 +137,7 @@ class _GroupsPageState extends State<GroupsPage> {
         controller: controller,
         autocorrect: false,
         maxLines: 2,
-        decoration: const InputDecoration(hintText: 'https://hitungpointv2.vercel.app/g/…', labelText: 'Tautan undangan'),
+        decoration: const InputDecoration(hintText: 'https://warungft.my.id/g/…', labelText: 'Tautan undangan'),
       ),
       actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Batal')), FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('Gabung'))],
     ));

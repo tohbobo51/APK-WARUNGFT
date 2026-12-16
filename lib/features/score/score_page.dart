@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-const _baseUrl = 'https://hitungpointv2.vercel.app';
+const _baseUrl = 'https://warungft.my.id';
 
 class ScorePage extends StatefulWidget {
   const ScorePage({super.key});

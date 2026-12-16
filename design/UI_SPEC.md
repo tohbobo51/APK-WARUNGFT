@@ -53,7 +53,7 @@ Font: **Inter** (+ JetBrains Mono untuk link/kode). Semua jam format 24-jam `toL
 ## Pemetaan Backend (oyqsiluiisomctsfuciz)
 
 - **Centang & Info Pesan** — tabel `message_status` terpisah dengan RLS: status tetap ter-update walau aplikasi tertutup; pesan pribadi tetap dihapus otomatis dari relay; chat ditandai "dibaca" hanya saat benar-benar dibuka.
-- **Link undangan** — `https://hitungpointv2.vercel.app/g/KODE`; token disimpan sebagai hash; memakai fungsi server yang sudah ada: `add_group_member_by_username`, `join_group_by_invite`, sakelar `join_approval_required`.
+- **Link undangan** — `https://warungft.my.id/g/KODE`; token disimpan sebagai hash; memakai fungsi server yang sudah ada: `add_group_member_by_username`, `join_group_by_invite`, sakelar `join_approval_required`.
 - **Android App Links** — butuh `/.well-known/assetlinks.json` di domain web berisi SHA-256 keystore + intent filter `AUTOVERIFY` di aplikasi.
 
 ## Checklist Implementasi (branch main)

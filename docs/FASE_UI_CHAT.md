@@ -55,7 +55,7 @@ menampilkan catatan).
 - Halaman info grup bertab Anggota & Pengaturan: cari anggota, label peran,
   tambah anggota lewat username, edit nama/deskripsi/foto, kontrol grup,
   bot, arsipkan, keluar.
-- Tautan undangan `https://hitungpointv2.vercel.app/g/<kode>`: salin,
+- Tautan undangan `https://warungft.my.id/g/<kode>`: salin,
   bagikan, kode QR, teruskan, atur ulang, sakelar "Perlu persetujuan admin".
   Input token 64 karakter diganti input tautan.
 - "Gabung lewat tautan" menerima URL penuh maupun kode mentah.

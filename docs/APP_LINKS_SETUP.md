@@ -3,7 +3,7 @@
 Alur tautan undangan yang dipakai aplikasi:
 
 ```
-https://hitungpointv2.vercel.app/g/<KODE-64-HEX>
+https://warungft.my.id/g/<KODE-64-HEX>
 ```
 
 - Kode = token undangan 64 karakter heksadesimal yang dibuat RPC `create_group_invite`
@@ -14,7 +14,7 @@ https://hitungpointv2.vercel.app/g/<KODE-64-HEX>
 
 1. **Aplikasi (APK-WARUNGFT)**
    - Workflow build menyuntikkan `intent-filter` `autoVerify` untuk host
-     `hitungpointv2.vercel.app` + `pathPrefix /g/` ke AndroidManifest.
+     `warungft.my.id` + `pathPrefix /g/` ke AndroidManifest.
    - Paket `app_links` menangkap tautan ketika aplikasi dibuka lewat link:
      belum login → kode disimpan, diproses setelah login; sudah login →
      dialog konfirmasi → `join_group_by_invite`.
@@ -42,7 +42,7 @@ https://hitungpointv2.vercel.app/g/<KODE-64-HEX>
    ]
    ```
 3. Commit → Vercel otomatis deploy ulang. Cek file dapat diakses:
-   `https://hitungpointv2.vercel.app/.well-known/assetlinks.json`
+   `https://warungft.my.id/.well-known/assetlinks.json`
 4. Pasang ulang APK terbaru (signed dengan keystore yang sama) di HP, lalu
    ketuk tautan undangan dari WhatsApp/Telegram/Chrome — Android akan
    menawarkan membuka aplikasi, dan aplikasi menampilkan konfirmasi gabung.
